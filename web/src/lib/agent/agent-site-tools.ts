@@ -289,6 +289,9 @@ function listAssets(input: SiteToolInput) {
         updatedAt: asset.updatedAt,
         coverUrl: asset.coverUrl || undefined,
         content: asset.kind === "text" ? asset.data.content : undefined,
+        storageKey: (asset.data as { storageKey?: string }).storageKey,
+        width: (asset.data as { width?: number }).width,
+        height: (asset.data as { height?: number }).height,
     }));
     return { total: filtered.length, page, pageSize, items };
 }

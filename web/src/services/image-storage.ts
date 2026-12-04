@@ -2,8 +2,10 @@ import localforage from "localforage";
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
-import { withLocalProxy } from "@/stores/use-config-store";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
+import { isShortDramaIntegration } from "@/lib/short-drama-auth";
+import { uploadCanvasMedia } from "@/services/short-drama-media";
+import { withLocalProxy } from "@/stores/use-config-store";
 
 export type UploadedImage = {
     url: string;
@@ -19,6 +21,13 @@ const previewStore = localforage.createInstance({ name: "infinite-canvas", store
 const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
 const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
 const objectUrls = new Map<string, string>();
+// 集成模式：云端 storageKey(cloud:{uuid}) -> 持久 https URL 的会话内缓存（跨会话由 fallback URL 兜底）。
+const remoteUrls = new Map<string, string>();
+
+export function isCloudStorageKey(storageKey?: string) {
+    return !!storageKey && storageKey.startsWith("cloud:");
+}
+
 const previewUrls = new Map<string, string>();
 const previewListeners = new Set<() => void>();
 let previewRevision = 0;
@@ -35,17 +44,34 @@ type StoredImagePreview = { version: number; blob?: Blob };
 type ImageReadOptions = { signal?: AbortSignal };
 
 export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
-    if (typeof input !== "string") return storeImage(input, options);
-
     let blob: Blob;
-    try {
-        blob = await fetchImageBlob(input, options);
-    } catch (error) {
-        if (options?.signal?.aborted || isNamedError(error, IMAGE_RESPONSE_ERROR) || isNamedError(error, IMAGE_TIMEOUT_ERROR) || !/^https?:\/\//i.test(input)) throw error;
-        const meta = await loadImageMeta(input, options, IMAGE_REMOTE_LOAD_TIMEOUT_MS);
-        if (!meta) throw error;
-        return { url: input, width: meta.width, height: meta.height, bytes: 0, mimeType: "" };
+    if (typeof input === "string") {
+        try {
+            blob = await fetchImageBlob(input, options);
+        } catch (error) {
+            if (options?.signal?.aborted || isNamedError(error, IMAGE_RESPONSE_ERROR) || isNamedError(error, IMAGE_TIMEOUT_ERROR) || !/^https?:\/\//i.test(input)) throw error;
+            const meta = await loadImageMeta(input, options, IMAGE_REMOTE_LOAD_TIMEOUT_MS);
+            if (!meta) throw error;
+            return { url: input, width: meta.width, height: meta.height, bytes: 0, mimeType: "" };
+        }
+    } else {
+        blob = input;
     }
+
+    if (isShortDramaIntegration) {
+        const tempUrl = URL.createObjectURL(blob);
+        try {
+            const meta = await loadImageMeta(tempUrl, options);
+            if (!meta) throw new Error(i18n.t("common.imageReadFailed"));
+            throwIfAborted(options?.signal);
+            const uploaded = await uploadCanvasMedia(blob, "image", { width: meta.width || undefined, height: meta.height || undefined });
+            remoteUrls.set(uploaded.storage_key, uploaded.url);
+            return { url: uploaded.url, storageKey: uploaded.storage_key, width: uploaded.width ?? meta.width, height: uploaded.height ?? meta.height, bytes: uploaded.bytes, mimeType: uploaded.mime_type || blob.type || "image/png" };
+        } finally {
+            URL.revokeObjectURL(tempUrl);
+        }
+    }
+
     return storeImage(blob, options);
 }
 
@@ -142,6 +168,11 @@ function throwIfAborted(signal?: AbortSignal) {
 
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
+    if (isCloudStorageKey(storageKey)) {
+        const url = remoteUrls.get(storageKey) ?? fallback;
+        if (url && !url.startsWith("blob:")) remoteUrls.set(storageKey, url);
+        return url;
+    }
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
     const blob = await store.getItem<Blob>(storageKey);
@@ -151,7 +182,20 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     return url;
 }
 
+export function rememberCloudImageUrl(storageKey: string, url: string) {
+    if (isCloudStorageKey(storageKey) && url && !url.startsWith("blob:")) remoteUrls.set(storageKey, url);
+}
+
 export async function getImageBlob(storageKey: string) {
+    if (isCloudStorageKey(storageKey)) {
+        const url = remoteUrls.get(storageKey);
+        if (!url) return null;
+        try {
+            return await (await fetch(url)).blob();
+        } catch {
+            return null;
+        }
+    }
     return store.getItem<Blob>(storageKey);
 }
 
@@ -229,8 +273,10 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
 }
 
 export async function deleteStoredImages(keys: Iterable<string>) {
+    const localKeys = Array.from(new Set(keys)).filter((key) => !isCloudStorageKey(key));
+    if (isShortDramaIntegration && localKeys.length === 0) return;
     await Promise.all(
-        Array.from(new Set(keys)).map(async (key) => {
+        localKeys.map(async (key) => {
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
@@ -241,6 +287,8 @@ export async function deleteStoredImages(keys: Iterable<string>) {
 }
 
 export async function cleanupUnusedImages(usedData: unknown) {
+    // 集成模式云端媒体由服务端引用判定与 GC 管理，本地不做清理。
+    if (isShortDramaIntegration) return;
     const usedKeys = collectImageStorageKeys(usedData);
     await Promise.all([
         imageLogStore.iterate((value) => {

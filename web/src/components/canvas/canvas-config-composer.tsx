@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import type { ClipboardEvent, CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { Button, Image } from "antd";
 import { FileText, Group, Image as ImageIcon, Music2, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -10,6 +10,8 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import type { CanvasNodeData } from "@/types/canvas";
+import { getCanvasConfigReferenceLabels, parseCanvasConfigReferenceTokens } from "@/lib/canvas/canvas-config-references";
+import { removeDeletedCanvasConfigReferenceRows } from "@/lib/canvas/canvas-auto-reference";
 
 type CanvasConfigComposerProps = {
     nodeId: string;
@@ -23,15 +25,9 @@ type CanvasConfigComposerProps = {
     onStartReferenceSelection?: (nodeId: string) => void;
 };
 
-type Token =
-    | { type: "text"; value: string }
-    | { type: "reference"; nodeId: string };
-
 type MentionState = {
     query: string;
 };
-
-export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
 export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
@@ -41,8 +37,9 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
     const [imagePreview, setImagePreview] = useState<string | null>(null);
-    const tokens = useMemo(() => parseComposerTokens(value), [value]);
-    const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
+    const savedLabels = nodes.find((node) => node.id === nodeId)?.metadata?.autoReferenceLabels;
+    const tokens = useMemo(() => parseCanvasConfigReferenceTokens(value, savedLabels), [value, savedLabels]);
+    const referenceById = useMemo(() => new Map(inputs.flatMap((input) => input.type === "group" ? [input, ...input.children] : [input]).map((input) => [input.nodeId, input])), [inputs]);
     const candidates = useMemo(() => {
         if (!mention) return [];
         const query = (mention.query || "").trim().toLowerCase();
@@ -51,24 +48,37 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     }, [inputs, mention]);
 
     useEffect(() => {
-        if (document.activeElement === editorRef.current) return;
         const editor = editorRef.current;
         if (!editor) return;
+        if (document.activeElement === editor && serializeEditor(editor) === value) return;
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
                 editor.append(document.createTextNode(token.value));
                 return;
             }
+            if (token.type === "label") {
+                const label = document.createElement("span");
+                label.contentEditable = "false";
+                label.dataset.referenceToken = token.value;
+                label.textContent = `@${token.label}`;
+                editor.append(label);
+                return;
+            }
             const input = referenceById.get(token.nodeId);
-            if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview));
+            if (input) {
+                const chip = createReferenceChip(input, inputs, theme, setImagePreview);
+                chip.dataset.referenceToken = token.value;
+                if (token.label) chip.title = `${token.label} · ${input.title}`;
+                editor.append(chip);
+            } else editor.append(document.createTextNode(token.value));
         });
     }, [inputs, referenceById, theme, tokens]);
 
     const syncFromEditor = () => {
         const editor = editorRef.current;
         if (!editor) return;
-        const next = serializeEditor(editor);
+        const next = removeDeletedCanvasConfigReferenceRows(value, serializeEditor(editor));
         onChange(next);
         syncMention();
     };
@@ -114,6 +124,26 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
 
     const stopCanvasInteraction = (event: PointerEvent | MouseEvent) => event.stopPropagation();
 
+    const copySelection = (event: ClipboardEvent<HTMLDivElement>) => {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || selection.isCollapsed) return;
+        const range = selection.getRangeAt(0);
+        if (!event.currentTarget.contains(range.startContainer) || !event.currentTarget.contains(range.endContainer)) return;
+        const content = document.createElement("div");
+        content.style.whiteSpace = "pre-wrap";
+        content.append(range.cloneContents());
+        const labels = getCanvasConfigReferenceLabels(value, savedLabels);
+        const text = serializeEditor(content).replace(/@\[node:([^\]]+)\]/g, (token, nodeId: string) => {
+            const input = referenceById.get(nodeId);
+            const label = labels[nodeId] || (input ? resourceLabel(input, inputs) : "");
+            return label ? `@[${label}]` : token;
+        });
+        event.preventDefault();
+        event.stopPropagation();
+        event.clipboardData.setData("text/plain", text);
+        event.clipboardData.setData("text/html", content.outerHTML);
+    };
+
     return (
         <div
             data-canvas-no-zoom
@@ -139,6 +169,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                     suppressContentEditableWarning
                     className="thin-scrollbar min-h-28 max-h-72 w-full overflow-y-auto overscroll-contain whitespace-pre-wrap break-words px-3 py-2 text-sm leading-7 outline-none"
                     style={{ color: theme.node.text }}
+                    onCopy={copySelection}
                     onInput={() => {
                         if (!composingRef.current) syncFromEditor();
                     }}
@@ -280,7 +311,8 @@ function serializeNodes(nodes: NodeListOf<ChildNode>) {
         if (node.nodeType === Node.TEXT_NODE) result += node.textContent || "";
         if (!(node instanceof HTMLElement)) return;
         const nodeId = node.dataset.referenceNodeId;
-        if (nodeId) result += `@[node:${nodeId}]`;
+        if (node.dataset.referenceToken) result += node.dataset.referenceToken;
+        else if (nodeId) result += `@[node:${nodeId}]`;
         else if (node.tagName === "BR") result += "\n";
         else result += serializeNodes(node.childNodes);
     });
@@ -354,19 +386,6 @@ function placeCaretAtEnd(element: HTMLElement) {
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
-}
-
-function parseComposerTokens(value: string): Token[] {
-    const tokens: Token[] = [];
-    let lastIndex = 0;
-    for (const match of value.matchAll(CONFIG_REFERENCE_PATTERN)) {
-        if (match.index === undefined) continue;
-        if (match.index > lastIndex) tokens.push({ type: "text", value: value.slice(lastIndex, match.index) });
-        tokens.push({ type: "reference", nodeId: match[1] });
-        lastIndex = match.index + match[0].length;
-    }
-    if (lastIndex < value.length) tokens.push({ type: "text", value: value.slice(lastIndex) });
-    return tokens;
 }
 
 function resourceLabel(input: NodeGenerationInput, inputs: NodeGenerationInput[]) {

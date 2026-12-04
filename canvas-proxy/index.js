@@ -4,6 +4,21 @@ import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 
 const pkg = createRequire(import.meta.url)("./package.json");
+/** Upstream proxy state. Undici is imported lazily, only when --proxy is configured. */
+let proxyFetch = null;
+let proxyAgent = null;
+let proxyDomains = [];
+
+function hostMatches(hostname, domain) {
+    return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+function proxiedInit(target, init) {
+    if (!proxyAgent) return init;
+    const hostname = new URL(target).hostname.toLowerCase();
+    if (proxyDomains.length > 0 && !proxyDomains.some((domain) => hostMatches(hostname, domain))) return init;
+    return { ...init, dispatcher: proxyAgent };
+}
 
 const CORS_HEADERS = {
     "access-control-allow-origin": "*",
@@ -75,7 +90,8 @@ function logForward(method, target, outcome, startedAt) {
 
 async function forward(req, res, target) {
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
-    const upstream = await fetch(target, { method: req.method, headers: requestHeaders(req), body, redirect: "follow" });
+    const init = { method: req.method, headers: requestHeaders(req), body, redirect: "follow" };
+    const upstream = proxyAgent ? await proxyFetch(target, proxiedInit(target, init)) : await fetch(target, init);
     // Logged as soon as the status line arrives, so a long SSE stream still shows up immediately.
     res.writeHead(upstream.status, responseHeaders(upstream));
     if (!upstream.body) {
@@ -119,14 +135,32 @@ export function createProxyServer() {
 
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
-    console.log(`${pkg.name} v${pkg.version}\n\nUsage: npx ${pkg.name}@latest [--port 23210] [--host 127.0.0.1]\n\nForwards http://<host>:<port>/<full-target-url> to <full-target-url> with permissive CORS headers.`);
+    console.log(`${pkg.name} v${pkg.version}\n\nUsage: npx ${pkg.name}@latest [--port 23210] [--host 127.0.0.1] [--proxy http://127.0.0.1:10808] [--proxy-domains chat.example.com]\n\nForwards http://<host>:<port>/<full-target-url> to <full-target-url> with permissive CORS headers.\n\n--proxy           upstream HTTP proxy address (http/https)\n--proxy-domains   comma-separated domains routed through --proxy (subdomains match too); omit to route all targets`);
     process.exit(0);
 }
 
 const port = Number(readArg(args, "port", process.env.PORT || 23210));
 const host = readArg(args, "host", process.env.HOST || "127.0.0.1");
+const proxyUrl = readArg(args, "proxy", process.env.PROXY || "");
+const proxyDomainList = readArg(args, "proxy-domains", process.env.PROXY_DOMAINS || "");
+
+if (proxyUrl && !/^https?:\/\//i.test(proxyUrl)) {
+    console.error(`Unsupported --proxy "${proxyUrl}": only http(s) upstream proxies are supported.`);
+    process.exit(1);
+}
+
+if (proxyUrl) {
+    const { ProxyAgent, fetch: undiciFetch } = await import("undici");
+    proxyFetch = undiciFetch;
+    proxyAgent = new ProxyAgent(proxyUrl);
+    proxyDomains = proxyDomainList.split(",").map((domain) => domain.trim().toLowerCase()).filter(Boolean);
+}
 
 createProxyServer().listen(port, host, () => {
     console.log(`${pkg.name} v${pkg.version} listening on http://${host}:${port}`);
     console.log(`Fill this address into Infinite Canvas → 配置 → 本地代理: http://${host}:${port}`);
+    if (proxyUrl) {
+        const scope = proxyDomains.length ? `domains: ${proxyDomains.join(", ")}` : "all targets";
+        console.log(`Upstream proxy ${proxyUrl} applies to ${scope}`);
+    }
 });

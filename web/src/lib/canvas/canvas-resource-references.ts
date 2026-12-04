@@ -1,6 +1,7 @@
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import i18n from "@/i18n";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
+import { removeUnusedCanvasConfigAutoReferences } from "./canvas-auto-reference";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { imageToDataUrl } from "@/services/image-storage";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
@@ -19,7 +20,12 @@ export type CanvasResourceReference = {
 };
 
 export function buildNodeMentionReferences(node: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    return labelResourceNodes(getMentionResourceNodes(node.id, nodes, connections), true);
+    const inputs = getMentionResourceNodes(node.id, nodes, connections);
+    const inputAutoReferences = getAutoReferenceNodes(inputs.filter((input) => input.type === CanvasNodeType.Text && input.id !== node.id), nodes);
+    const ownAutoReferences = getAutoReferenceNodes([node], nodes);
+    const references = [...new Map([...ownAutoReferences, ...inputAutoReferences, ...inputs].map((input) => [input.id, input])).values()];
+    const labelOverrides = node.type === CanvasNodeType.Text ? new Map(Object.entries(node.metadata?.autoReferenceLabels || {})) : undefined;
+    return labelResourceNodes(references, true, labelOverrides);
 }
 
 export function buildCanvasResourceReferences(nodes: CanvasNodeData[]) {
@@ -61,10 +67,18 @@ export function getMentionResourceNodes(nodeId: string, nodes: CanvasNodeData[],
 
 export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const configInputs = getConnectedConfigInputNodes(nodeId, nodes, connections);
-    if (configInputs.length) return configInputs;
-    const ownInputs = getContextInputNodes(nodeId, nodes, connections);
-    if (ownInputs.length) return ownInputs;
-    return [];
+    const inputs = configInputs.length ? configInputs : getContextInputNodes(nodeId, nodes, connections);
+    const sourceNode = nodes.find((node) => node.id === nodeId);
+    const inputTextOwners = expandGroupResourceNodes(inputs, nodes).filter((input) => input.type === CanvasNodeType.Text && input.id !== nodeId);
+    const inputAutoReferences = getAutoReferenceNodes(inputTextOwners, nodes);
+    const ownAutoReferences = sourceNode && [CanvasNodeType.Text, CanvasNodeType.Config].includes(sourceNode.type as CanvasNodeType) ? getAutoReferenceNodes([sourceNode], nodes) : [];
+    return [...new Map([...ownAutoReferences, ...inputAutoReferences, ...inputs].map((input) => [input.id, input])).values()];
+}
+
+function getAutoReferenceNodes(owners: CanvasNodeData[], nodes: CanvasNodeData[]) {
+    const nodesById = new Map(nodes.map((node) => [node.id, node]));
+    const references = owners.flatMap((owner) => (removeUnusedCanvasConfigAutoReferences(owner).metadata?.autoReferences || []).map((id) => nodesById.get(id)).filter((node): node is CanvasNodeData => Boolean(node && resourceKind(node) === "image")));
+    return [...new Map(references.map((node) => [node.id, node])).values()];
 }
 
 function getContextInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
@@ -97,14 +111,14 @@ export function getGroupResourceNodes(groupId: string, nodes: CanvasNodeData[]) 
     return nodes.filter((node) => node.metadata?.groupId === groupId && isResourceNode(node));
 }
 
-function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
+function labelResourceNodes(nodes: CanvasNodeData[], active: boolean, labelOverrides?: Map<string, string>) {
     const counts: Record<CanvasResourceKind, number> = { image: 0, video: 0, audio: 0, text: 0 };
     return nodes.flatMap((node): CanvasResourceReference[] => {
         const kind = resourceKind(node);
         if (!kind) return [];
         const resource = getNodeDefinition(node.type)?.resource?.(node);
         const index = counts[kind]++;
-        const label = labelForKind(kind, index);
+        const label = labelOverrides?.get(node.id) || labelForKind(kind, index);
         return [
             {
                 id: node.id,

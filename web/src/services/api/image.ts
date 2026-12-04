@@ -1,7 +1,7 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildApiUrl, buildChatCompletionsApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
@@ -854,6 +854,52 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
+}
+
+// Chat Completions(非流式)请求:用于多模态视觉识别等场景,兼容智谱等仅支持 /chat/completions 的 OpenAI 兼容渠道。
+export async function requestChatCompletion(config: AiConfig, messages: AiTextMessage[], options?: RequestOptions): Promise<string> {
+    const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
+    const script = resolveModelScript(config, config.model || config.textModel);
+    if (script) {
+        try {
+            const answer = await runModelPlugin<string>({
+                capability: "text",
+                script,
+                config: requestConfig,
+                messages: withSystemMessage(requestConfig, messages),
+                signal: options?.signal,
+                onDelta: () => undefined,
+            });
+            return String(answer ?? "").trim() || apiText("noContent");
+        } catch (error) {
+            throw new Error(readAxiosError(error, apiText("requestFailed")));
+        }
+    }
+    try {
+        if (requestConfig.apiFormat === "gemini") {
+            return (await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages), () => undefined, options)).content || apiText("noContent");
+        }
+        const response = await fetch(buildChatCompletionsApiUrl(requestConfig.baseUrl), {
+            method: "POST",
+            headers: aiHeaders(requestConfig, "application/json"),
+            body: JSON.stringify({ model: requestConfig.model, messages: withSystemMessage(requestConfig, messages), stream: false }),
+            signal: options?.signal,
+        });
+        if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
+        const payload = (await response.json()) as { choices?: Array<{ message?: { content?: unknown } }>; error?: { message?: string }; msg?: string };
+        if (payload.error?.message) throw new Error(payload.error.message);
+        const text = chatCompletionText(payload.choices?.[0]?.message?.content).trim();
+        if (!text) throw new Error(payload.msg || apiText("noContent"));
+        return text;
+    } catch (error) {
+        throw new Error(readAxiosError(error, apiText("requestFailed")));
+    }
+}
+
+function chatCompletionText(content: unknown) {
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) return content.map((item) => (isRecord(item) ? stringValue(item.text ?? item.content) : "")).filter(Boolean).join("\n");
+    return "";
 }
 
 export async function fetchImageModels(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat">) {

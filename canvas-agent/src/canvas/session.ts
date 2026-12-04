@@ -8,7 +8,7 @@ import type { ToolName } from "./schemas.js";
 import { compactCanvasState, compactNode, isToolName, nextCanvasX, parseToolInput } from "./tools.js";
 import type { CanvasSnapshot } from "./types.js";
 
-type PendingRequest = { clientId: string; resolve: (value: unknown) => void; reject: (error: Error) => void };
+type PendingRequest = { clientId: string; name: ToolName; input: Record<string, unknown>; resolve: (value: unknown) => void; reject: (error: Error) => void };
 type TurnAttachment = { clientId: string; id: string; name: string; type: string; size: number; width: number; height: number; dataUrl: string };
 type ReplayEvent = { type: string; payload: Record<string, unknown> };
 export type CodexState = { busy: boolean; threadId: string; turnId: string };
@@ -452,6 +452,11 @@ export class CanvasSession {
             const ids = new Set(this.canvasState?.selectedNodeIds || []);
             return { nodes: (this.canvasState?.nodes || []).filter((node) => ids.has(node.id)).map(compactNode) };
         }
+        if (name === "canvas_export_media") {
+            const node = this.canvasState?.nodes?.find((item) => item.id === input.nodeId);
+            if (!node || (node.type !== "image" && node.type !== "video")) throw new Error("图片或视频节点不存在");
+            return await this.requestCanvasTool(name, input);
+        }
         if (name === "canvas_create_attachment_nodes") return await this.createAttachmentNodes(input as { attachmentIds: string[]; x?: number; y?: number; gap?: number; direction?: "row" | "column" });
         if (!this.clients.size) throw new Error("当前没有已连接画布");
         const request = buildCanvasToolRequest(name, input, this.canvasState);
@@ -491,16 +496,27 @@ export class CanvasSession {
         const clientId = this.targetClientId;
         const client = this.clients.get(clientId);
         if (!client) throw new Error("当前没有已连接画布");
-        sendEvent(client, "tool_call", { requestId, name, input });
-        logger.debug("Canvas tool request sent", { requestId, name, input, clientId });
         return await new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.pending.delete(requestId);
                 logger.warn("Canvas tool request timed out", { requestId, name, clientId });
                 reject(new Error("画布操作超时"));
             }, 30000);
-            this.pending.set(requestId, { clientId, resolve: (value) => (clearTimeout(timer), resolve(value)), reject: (error) => (clearTimeout(timer), reject(error)) });
+            this.pending.set(requestId, { clientId, name, input, resolve: (value) => (clearTimeout(timer), resolve(value)), reject: (error) => (clearTimeout(timer), reject(error)) });
+            sendEvent(client, "tool_call", { requestId, name, input });
+            logger.debug("Canvas tool request sent", { requestId, name, input, clientId });
         });
+    }
+
+    /** 媒体上传必须对应当前画布正在执行的只读导出请求。 */
+    verifyMediaExport(requestId: string, clientId: string, nodeId: string) {
+        const pending = this.pending.get(requestId);
+        const canvas = this.canvasStates.get(clientId);
+        const node = canvas?.nodes?.find((item) => item.id === nodeId);
+        if (!pending || pending.name !== "canvas_export_media" || pending.clientId !== clientId || pending.input.nodeId !== nodeId || !node || !["image", "video"].includes(node.type)) {
+            throw new Error("没有对应的画布媒体导出请求");
+        }
+        return { projectId: canvas?.projectId || "canvas", node, keyframes: node.type === "video" ? Number(pending.input.keyframes ?? 3) : 0 };
     }
 }
 

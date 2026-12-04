@@ -34,6 +34,7 @@ export type AiConfig = {
     imageModel: string;
     videoModel: string;
     textModel: string;
+    visionModel: string;
     audioModel: string;
     audioVoice: string;
     audioFormat: string;
@@ -103,6 +104,7 @@ export const defaultConfig: AiConfig = {
     imageModel: "default::gpt-image-2",
     videoModel: "default::grok-imagine-video",
     textModel: "default::gpt-5.5",
+    visionModel: "",
     audioModel: "default::gpt-4o-mini-tts",
     audioVoice: "alloy",
     audioFormat: "mp3",
@@ -268,6 +270,7 @@ export const useConfigStore = create<ConfigStore>()(
                         imageModel: normalizeModelOptionValue(config.imageModel || config.model, channels),
                         videoModel: normalizeModelOptionValue(config.videoModel, channels),
                         textModel: normalizeModelOptionValue(config.textModel || config.model, channels),
+                        visionModel: normalizeModelOptionValue(config.visionModel || "", channels),
                         audioModel: normalizeModelOptionValue(config.audioModel || defaultConfig.audioModel, channels),
                         audioVoice: config.audioVoice || defaultConfig.audioVoice,
                         audioFormat: config.audioFormat || defaultConfig.audioFormat,
@@ -464,7 +467,7 @@ function normalizeChannels(config: AiConfig) {
                 baseUrl: config.baseUrl || defaultConfig.baseUrl,
                 apiKey: config.apiKey || "",
                 apiFormat: config.apiFormat || defaultConfig.apiFormat,
-                models: normalizeChannelModels([config.model, config.imageModel, config.videoModel, config.textModel, config.audioModel].map(modelOptionName)),
+                models: normalizeChannelModels([config.model, config.imageModel, config.videoModel, config.textModel, config.visionModel, config.audioModel].map(modelOptionName)),
             }),
         );
     }
@@ -490,6 +493,13 @@ export function buildApiUrl(baseUrl: string, path: string) {
     const lowerBaseUrl = normalizedBaseUrl.toLowerCase();
     const apiBaseUrl = lowerBaseUrl.endsWith("/v1") ? normalizedBaseUrl : `${normalizedBaseUrl}/v1`;
     return withLocalProxy(`${apiBaseUrl}${path}`);
+}
+
+/** Chat Completions 专用 URL:兼容 /v1、/v4、/v1beta 等版本段结尾的 baseUrl(如智谱 /api/paas/v4)。 */
+export function buildChatCompletionsApiUrl(baseUrl: string) {
+    const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, "");
+    const versioned = /\/v\d+[a-z]*$/i.test(normalizedBaseUrl);
+    return withLocalProxy(`${versioned ? normalizedBaseUrl : `${normalizedBaseUrl}/v1`}/chat/completions`);
 }
 
 export function normalizeLocalProxyUrl(value: string) {

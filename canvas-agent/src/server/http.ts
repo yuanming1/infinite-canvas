@@ -11,6 +11,7 @@ import type { AgentAttachment, AgentPermissionMode } from "../agent/types.js";
 import { AGENT_PROTOCOL_VERSION, CanvasSession } from "../canvas/session.js";
 import { DEFAULT_PORT, ensureSiteWorkspace, loadConfig, saveConfig, updateSiteWorkspace, type CanvasAgentConfig } from "../config.js";
 import { logger } from "../utils/logger.js";
+import { exportCanvasMedia } from "./media-export.js";
 import { checkVersions } from "../version-check.js";
 import { SkillStore, SkillStoreError } from "../skills/store.js";
 
@@ -141,6 +142,11 @@ export function startHttpServer() {
         const ok = session.resolveResult(String(req.query.clientId || ""), req.body);
         res.status(ok ? 200 : 409).json({ ok });
     });
+    app.post("/canvas/media", express.raw({ type: "application/octet-stream", limit: "200mb" }), route(async (req, res) => {
+        const { projectId, node, keyframes } = session.verifyMediaExport(String(req.query.requestId || ""), String(req.query.clientId || ""), String(req.query.nodeId || ""));
+        if (!Buffer.isBuffer(req.body) || !req.body.length) return void res.status(400).json({ ok: false, error: "媒体数据为空" });
+        res.json({ ok: true, result: await exportCanvasMedia(req.body, projectId, node, keyframes) });
+    }));
     app.get("/agent/attachments/:attachmentId", route(async (req, res) => {
         const attachment = session.getTurnAttachment(String(req.query.clientId || ""), routeParam(req.params.attachmentId));
         const data = attachment.dataUrl.split(",", 2)[1];

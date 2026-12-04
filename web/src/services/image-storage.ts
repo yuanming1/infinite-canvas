@@ -228,6 +228,20 @@ export async function imageToDataUrl(image: { url?: string; dataUrl?: string; st
     return blobToDataUrl(await fetchImageBlob(url, options));
 }
 
+// 供多模态视觉识别使用:解析为 dataURL 并压缩到最长边 768 的 WebP,避免上传原图过大。
+export async function imageToVisionDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }) {
+    const dataUrl = await imageToDataUrl(image);
+    if (!dataUrl.startsWith("data:image/")) return dataUrl;
+    try {
+        const blob = await (await fetch(dataUrl)).blob();
+        const thumbnail = await createImageThumbnail(blob);
+        // createImageThumbnail 对不超过 768 边长的原图返回 undefined,此时直接用原 dataURL。
+        return thumbnail ? await blobToDataUrl(thumbnail) : dataUrl;
+    } catch {
+        return dataUrl;
+    }
+}
+
 export async function deleteStoredImages(keys: Iterable<string>) {
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {

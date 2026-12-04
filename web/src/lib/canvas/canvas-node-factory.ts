@@ -1,5 +1,6 @@
 import { getNodeSpec, NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
+import { removeUnusedCanvasConfigAutoReferences } from "./canvas-auto-reference";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { UploadedImage } from "@/services/image-storage";
 import type { UploadedFile } from "@/services/file-storage";
@@ -26,6 +27,35 @@ export function createCanvasNode(type: CanvasNodeTypeId, position: Position, met
 
 export function imageMetadata(image: UploadedImage): CanvasNodeMetadata {
     return { content: image.url, storageKey: image.storageKey, status: "success", naturalWidth: image.width, naturalHeight: image.height, bytes: image.bytes, mimeType: image.mimeType };
+}
+
+export function normalizeCanvasBatchImage(node: CanvasNodeData): CanvasNodeData {
+    if (node.type !== CanvasNodeType.Image || !node.metadata?.images) return node;
+    const images = node.metadata.images;
+    const primaryImage = images.find((image) => image.id === node.metadata?.primaryImageId) || images[0];
+    return {
+        ...node,
+        metadata: {
+            ...node.metadata,
+            images,
+            count: images.length,
+            primaryImageId: primaryImage?.id,
+            content: primaryImage?.content,
+            storageKey: primaryImage?.storageKey,
+            naturalWidth: primaryImage?.naturalWidth,
+            naturalHeight: primaryImage?.naturalHeight,
+            bytes: primaryImage?.bytes,
+            mimeType: primaryImage?.mimeType,
+            imageDescription: primaryImage?.imageDescription,
+            imageDescriptionTags: primaryImage?.imageDescriptionTags,
+            imageDescriptionSource: primaryImage?.imageDescriptionSource,
+        },
+    };
+}
+
+export function removeCanvasBatchImage(node: CanvasNodeData, imageId: string): CanvasNodeData {
+    if (node.type !== CanvasNodeType.Image || !node.metadata?.images) return node;
+    return normalizeCanvasBatchImage({ ...node, metadata: { ...node.metadata, images: node.metadata.images.filter((image) => image.id !== imageId) } });
 }
 
 export function videoMetadata(video: UploadedFile): CanvasNodeMetadata {
@@ -64,7 +94,7 @@ export function buildAudioGenerationMetadata(config: AiConfig): CanvasNodeMetada
 
 export function applyNodeConfigPatch(node: CanvasNodeData, patch: Partial<CanvasNodeData["metadata"]>) {
     const safePatch = patch || {};
-    const next = { ...node, metadata: { ...node.metadata, ...safePatch } };
+    const next = removeUnusedCanvasConfigAutoReferences({ ...node, metadata: { ...node.metadata, ...safePatch } });
     const spec = node.type === CanvasNodeType.Video ? NODE_DEFAULT_SIZE[CanvasNodeType.Video] : NODE_DEFAULT_SIZE[CanvasNodeType.Image];
     const size = typeof safePatch.size === "string" && !node.metadata?.content ? nodeSizeFromRatio(safePatch.size, spec.width, spec.height) : null;
     return size && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video) ? { ...next, ...size, position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 } } : next;

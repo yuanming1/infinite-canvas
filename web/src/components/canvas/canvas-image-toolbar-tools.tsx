@@ -1,15 +1,17 @@
 import type { ReactNode } from "react";
-import { Brush, Camera, Copy, FileText, Grid2x2, Lock, LockOpen, Maximize2, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
+import { Brush, Camera, Copy, FileText, Grid2x2, Lock, LockOpen, Maximize2, Paintbrush, ScanEye, Scissors, Sparkles, Upload, ZoomIn } from "lucide-react";
 
+import { hasCurrentCanvasImageDescription } from "@/lib/canvas/canvas-image-description";
 import type { CanvasNodeData } from "@/types/canvas";
 import i18n from "@/i18n";
 
-export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view";
+export type ImageNodeActionToolId = "copyPrompt" | "reversePrompt" | "replace" | "resize" | "paint" | "maskEdit" | "crop" | "split" | "upscale" | "superResolve" | "angle" | "view" | "imageDescription";
 export type ImageQuickToolId = "info" | "delete" | "saveAsset" | "download" | ImageNodeActionToolId;
 
 export type ImageToolHandlers = {
     onUpload: (node: CanvasNodeData) => void;
     onToggleFreeResize: (node: CanvasNodeData) => void;
+    onPaint: (node: CanvasNodeData) => void;
     onMaskEdit: (node: CanvasNodeData) => void;
     onCrop: (node: CanvasNodeData) => void;
     onSplit: (node: CanvasNodeData) => void;
@@ -19,6 +21,7 @@ export type ImageToolHandlers = {
     onViewImage: (node: CanvasNodeData) => void;
     onCopyPrompt: (node: CanvasNodeData) => void;
     onReversePrompt: (node: CanvasNodeData) => void;
+    onGenerateImageDescription: (node: CanvasNodeData) => void;
 };
 
 export type ImageToolDefinition = {
@@ -36,7 +39,7 @@ export type ImageQuickToolsConfig = {
     showLabels: boolean;
 };
 
-export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v7";
+export const IMAGE_QUICK_TOOLS_STORAGE_KEY = "canvas-image-quick-tools-v8";
 
 const defaultBaseToolIds: ImageQuickToolId[] = ["info", "delete", "saveAsset", "download"];
 
@@ -73,6 +76,14 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         icon: (node) => (node.metadata?.freeResize ? <LockOpen className="size-4" /> : <Lock className="size-4" />),
         active: (node) => Boolean(node.metadata?.freeResize),
         run: (node, handlers) => handlers.onToggleFreeResize(node),
+    },
+    {
+        id: "paint",
+        defaultVisible: true,
+        label: () => i18n.t("canvas.imageTools.paint"),
+        title: () => i18n.t("canvas.imageTools.paintTitle"),
+        icon: () => <Paintbrush className="size-4" />,
+        run: (node, handlers) => handlers.onPaint(node),
     },
     {
         id: "maskEdit",
@@ -130,6 +141,14 @@ export const imageToolDefinitions: ImageToolDefinition[] = [
         icon: () => <Maximize2 className="size-4" />,
         run: (node, handlers) => handlers.onViewImage(node),
     },
+    {
+        id: "imageDescription",
+        defaultVisible: true,
+        label: imageDescriptionLabel,
+        title: imageDescriptionTitle,
+        icon: () => <ScanEye className="size-4" />,
+        run: (node, handlers) => handlers.onGenerateImageDescription(node),
+    },
 ];
 
 export const defaultImageQuickToolIds: ImageQuickToolId[] = [...defaultBaseToolIds, ...imageToolDefinitions.filter((tool) => tool.defaultVisible).map((tool) => tool.id)];
@@ -163,4 +182,29 @@ export function readImageQuickToolsConfig(value: unknown): ImageQuickToolsConfig
 
 function resolveToolText(value: string | ((node: CanvasNodeData) => string), node: CanvasNodeData) {
     return typeof value === "function" ? value(node) : value;
+}
+
+// 有原始提示词走提示词提取描述，无提示词（视频尾帧、粘贴图等）走视觉识别描述。
+function imageDescriptionActionKey(node: CanvasNodeData) {
+    return hasCurrentCanvasImageDescription(node)
+        ? node.metadata?.prompt?.trim()
+            ? "canvas.imageDescription.regenerate"
+            : "canvas.imageDescription.visionRegenerate"
+        : node.metadata?.prompt?.trim()
+          ? "canvas.imageDescription.generate"
+          : "canvas.imageDescription.visionGenerate";
+}
+
+function imageDescriptionBatchCount(node: CanvasNodeData) {
+    return node.metadata?.images?.filter((image) => Boolean(image.content)).length || 0;
+}
+
+function imageDescriptionLabel(node: CanvasNodeData) {
+    const count = imageDescriptionBatchCount(node);
+    return count > 1 ? i18n.t("canvas.imageDescription.batchGenerate", { count }) : i18n.t(imageDescriptionActionKey(node));
+}
+
+function imageDescriptionTitle(node: CanvasNodeData) {
+    const count = imageDescriptionBatchCount(node);
+    return count > 1 ? i18n.t("canvas.imageDescription.batchGenerateTitle", { count }) : i18n.t(imageDescriptionActionKey(node));
 }

@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button, Card, Checkbox, Form, Modal, Space, Switch, Tag, Tooltip, Typography, theme as antdTheme } from "antd";
-import { Ellipsis, Image as ImageIcon, Settings2 } from "lucide-react";
+import { Ellipsis, Image as ImageIcon, Settings2, Type } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { ImageQuickToolId } from "./canvas-image-toolbar-tools";
-
 export type ImageToolbarSettingsTool = {
-    id: ImageQuickToolId;
+    id: string;
     title: string;
     label: string;
     icon: ReactNode;
@@ -14,14 +12,16 @@ export type ImageToolbarSettingsTool = {
     danger?: boolean;
 };
 
-type PreviewTool = ImageToolbarSettingsTool | {
-    id: "more";
-    title: string;
-    label: string;
-    icon: ReactNode;
-    active?: boolean;
-    danger?: boolean;
-};
+type PreviewTool =
+    | ImageToolbarSettingsTool
+    | {
+          id: "more";
+          title: string;
+          label: string;
+          icon: ReactNode;
+          active?: boolean;
+          danger?: boolean;
+      };
 
 type PreviewScroll = {
     left: number;
@@ -39,15 +39,17 @@ export function ImageToolSettingsModal({
     onShowLabelsChange,
     onCancel,
     onSave,
+    variant = "image",
 }: {
     open: boolean;
     tools: ImageToolbarSettingsTool[];
-    selectedIds: ImageQuickToolId[];
+    selectedIds: string[];
     showLabels: boolean;
-    onToggle: (id: ImageQuickToolId, visible: boolean) => void;
+    onToggle: (id: string, visible: boolean) => void;
     onShowLabelsChange: (value: boolean) => void;
     onCancel: () => void;
     onSave: () => void;
+    variant?: "image" | "text";
 }) {
     const { t } = useTranslation();
     const { token } = antdTheme.useToken();
@@ -82,7 +84,7 @@ export function ImageToolSettingsModal({
         [syncPreviewScroll],
     );
 
-    const updateSelectedTools = (values: ImageQuickToolId[]) => {
+    const updateSelectedTools = (values: string[]) => {
         const next = new Set(values);
         tools.forEach((tool) => {
             const visible = next.has(tool.id);
@@ -131,10 +133,12 @@ export function ImageToolSettingsModal({
             destroyOnHidden
             footer={
                 <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                        <span>{t("canvas.imageTools.showLabels")}</span>
-                        <Switch checked={showLabels} onChange={onShowLabelsChange} />
-                    </div>
+                    {variant === "text" ? null : (
+                        <div className="flex items-center gap-2">
+                            <span>{t("canvas.imageTools.showLabels")}</span>
+                            <Switch checked={showLabels} onChange={onShowLabelsChange} />
+                        </div>
+                    )}
                     <Space>
                         <Button onClick={onCancel}>{t("common.cancel")}</Button>
                         <Button type="primary" onClick={onSave}>
@@ -145,7 +149,7 @@ export function ImageToolSettingsModal({
             }
         >
             <Typography.Paragraph type="secondary" className="!mb-4">
-                {t("canvas.imageTools.description")}
+                {t(variant === "text" ? "canvas.imageTools.nodeDescription" : "canvas.imageTools.description")}
             </Typography.Paragraph>
 
             <Card
@@ -173,8 +177,8 @@ export function ImageToolSettingsModal({
                         className="flex h-48 w-full max-w-[360px] flex-col items-center justify-center rounded-xl border"
                         style={{ background: token.colorFillAlter, borderColor: token.colorBorderSecondary, color: token.colorTextSecondary }}
                     >
-                        <ImageIcon className="mb-2 size-8" />
-                        <Typography.Text type="secondary">{t("canvas.imageTools.imageNode")}</Typography.Text>
+                        {variant === "text" ? <Type className="mb-2 size-8" /> : <ImageIcon className="mb-2 size-8" />}
+                        <Typography.Text type="secondary">{t(variant === "text" ? "canvas.imageTools.textNode" : "canvas.imageTools.imageNode")}</Typography.Text>
                     </div>
                     <input
                         ref={scrollbarTrackRef}
@@ -203,7 +207,7 @@ export function ImageToolSettingsModal({
                         </Space>
                     }
                 >
-                    <Checkbox.Group value={selectedIds} className="grid w-full gap-3 md:grid-cols-3" onChange={(values) => updateSelectedTools(values as ImageQuickToolId[])}>
+                    <Checkbox.Group value={selectedIds} className="grid w-full gap-3 md:grid-cols-3" onChange={(values) => updateSelectedTools(values as string[])}>
                         {tools.map((tool) => (
                             <Checkbox key={tool.id} value={tool.id} className="m-0">
                                 <span className="inline-flex items-center gap-2">

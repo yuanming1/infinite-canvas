@@ -35,6 +35,9 @@ export type CanvasNodeImage = {
     naturalHeight: number;
     bytes: number;
     mimeType: string;
+    imageDescription?: string;
+    imageDescriptionTags?: string[];
+    imageDescriptionSource?: string;
 };
 
 export type CanvasNodeText = {
@@ -72,6 +75,12 @@ export type CanvasNodeMetadata = {
     audioSpeed?: string;
     audioInstructions?: string;
     references?: string[];
+    autoReferences?: string[];
+    autoReferenceLabels?: Record<string, string>;
+    autoReferenceMarkers?: string[];
+    imageDescription?: string;
+    imageDescriptionTags?: string[];
+    imageDescriptionSource?: string;
     naturalWidth?: number;
     naturalHeight?: number;
     freeResize?: boolean;
@@ -81,6 +90,11 @@ export type CanvasNodeMetadata = {
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
+    videoMerge?: {
+        sourceNodeIds: string[];
+        progress?: number;
+        stage?: "waiting" | "processing" | "saving";
+    };
     videoTaskId?: string;
     videoTaskProvider?: "openai" | "gemini" | "doubao";
     groupId?: string;

@@ -64,6 +64,15 @@ export async function postToolResult(endpoint: string, token: string, clientId: 
     await fetchAgentJson(endpoint, token, `/canvas/result?clientId=${encodeURIComponent(clientId)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
 
+/** 只读：把当前画布节点的浏览器媒体缓存复制到本机 Agent 临时目录。 */
+export async function postCanvasMedia(endpoint: string, token: string, clientId: string, requestId: string, nodeId: string, blob: Blob) {
+    const params = new URLSearchParams({ token, clientId, requestId, nodeId });
+    const response = await fetch(`${endpoint}/canvas/media?${params}`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: blob });
+    const data = await response.json() as { ok?: boolean; result?: unknown; error?: string };
+    if (!response.ok || !data.ok) throw new Error(data.error || "媒体导出失败");
+    return data.result;
+}
+
 export async function postCodexApproval(endpoint: string, token: string, requestId: string, decision: "accept" | "acceptForSession" | "decline") {
     await fetchAgentJson(endpoint, token, "/agent/codex/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId, decision }) });
 }

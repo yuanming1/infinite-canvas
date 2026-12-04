@@ -20,7 +20,7 @@ import { createModelChannel, modelOptionsFromChannels, normalizeModelOptionValue
 
 type ModelGroup = {
     capability: ModelCapability;
-    modelKey: "imageModel" | "videoModel" | "textModel" | "audioModel";
+    modelKey: "imageModel" | "videoModel" | "textModel" | "visionModel" | "audioModel";
     labelKey: string;
 };
 
@@ -35,6 +35,7 @@ const modelGroups: ModelGroup[] = [
     { capability: "image", modelKey: "imageModel", labelKey: "config.preferences.defaultImageModel" },
     { capability: "video", modelKey: "videoModel", labelKey: "config.preferences.defaultVideoModel" },
     { capability: "text", modelKey: "textModel", labelKey: "config.preferences.defaultTextModel" },
+    { capability: "text", modelKey: "visionModel", labelKey: "config.preferences.defaultVisionModel" },
     { capability: "audio", modelKey: "audioModel", labelKey: "config.preferences.defaultAudioModel" },
 ];
 
@@ -226,9 +227,9 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                         children: (
                             <Form layout="vertical" requiredMark={false}>
                                 <div className="mb-2 text-sm font-semibold">{t("config.preferences.defaultModels")}</div>
-                                <div className="mb-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                                <div className="mb-4 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
                                     {modelGroups.map((group) => (
-                                        <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0">
+                                        <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0" extra={group.modelKey === "visionModel" ? t("config.preferences.defaultVisionModelDescription") : undefined}>
                                             <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} fullWidth />
                                         </Form.Item>
                                     ))}
@@ -403,6 +404,8 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
         imageModel: pickDefaultModel(next, "image", config.imageModel),
         videoModel: pickDefaultModel(next, "video", config.videoModel),
         textModel: pickDefaultModel(next, "text", config.textModel),
+        // 视觉识别模型留空表示不启用，不跟随渠道编辑自动填充。
+        visionModel: config.visionModel ? pickDefaultModel(next, "text", config.visionModel) : "",
         audioModel: pickDefaultModel(next, "audio", config.audioModel),
     };
 }

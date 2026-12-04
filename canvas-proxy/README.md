@@ -22,6 +22,20 @@ npx @basketikun/canvas-proxy@latest --port 23210 --host 127.0.0.1
 
 也支持 `PORT` / `HOST` 环境变量。
 
+## 上游代理（按域名走代理）
+
+某些 API 域名只有通过本机代理软件（Clash、v2rayN 等）才能访问时，用 `--proxy` 指定上游代理，`--proxy-domains` 指定哪些域名走代理：
+
+```bash
+npx @basketikun/canvas-proxy@latest --proxy http://127.0.0.1:10808 --proxy-domains chat.myaihub.dpdns.org
+```
+
+- `--proxy`：上游 HTTP 代理地址（`http` / `https`，支持带账号密码），暂不支持 socks 协议。
+- `--proxy-domains`：逗号分隔的域名列表，精确匹配且包含其子域名（填 `myaihub.dpdns.org` 会同时命中 `chat.myaihub.dpdns.org`）；留空时 `--proxy` 对所有目标生效。
+- 对应环境变量：`PROXY` / `PROXY_DOMAINS`。
+
+未命中 `--proxy-domains` 的请求仍然直连，不影响其他 API。
+
 ## 转发规则
 
 把完整目标地址接在代理地址后面：
@@ -53,4 +67,4 @@ http://127.0.0.1:23210/https://api.openai.com/v1/models
 
 ## 环境要求
 
-Node.js >= 18。
+Node.js >= 18.17。

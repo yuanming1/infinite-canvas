@@ -14,14 +14,15 @@ import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { resolveCanvasReferenceImages } from "@/lib/canvas/canvas-resource-references";
 import { readImageMeta } from "@/lib/image-utils";
 import { randomId } from "@/lib/utils";
-import { uploadImage } from "@/services/image-storage";
+import { getImageBlob, uploadImage } from "@/services/image-storage";
+import { getMediaBlob } from "@/services/file-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useAgentSkillStore } from "@/stores/use-agent-skill-store";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentStore, type AgentAttachment, type AgentBootstrapStatus, type AgentCanvasContext, type AgentCanvasReference, type AgentChatItem, type AgentConversationState, type AgentModel, type AgentPendingApproval, type AgentPendingToolCall, type AgentPermissionMode, type AgentReasoningEffort, type AgentThreadSummary } from "@/stores/use-agent-store";
 import { type CanvasAgentOp, type CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { isSiteTool, runSiteTool } from "@/lib/agent/agent-site-tools";
-import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCodexApproval, postState, postToolResult } from "@/services/api/canvas-agent";
+import { acknowledgeCodexHistory, activateAgentClient, AgentApiError, discoverAgentConfig, fetchAgentJson, interruptCodexTurn, postCanvasMedia, postCodexApproval, postState, postToolResult } from "@/services/api/canvas-agent";
 import { AgentChatTimeline, AgentTaskProgress, AgentUsageBar } from "./agent-chat";
 import { AgentChatComposer } from "./agent-chat-composer";
 import { AgentConnectView } from "./agent-connect-view";
@@ -831,6 +832,17 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                 if (!context) throw new Error(rt("openCanvasFirst"));
                 result = context.applyOps(appliedOps);
                 void postState(endpoint, token, clientIdRef.current, result as CanvasAgentSnapshot);
+            } else if (payload.name === "canvas_export_media") {
+                const snapshot = canvasContextRef.current?.snapshot;
+                const node = snapshot?.nodes.find((item) => item.id === payload.input?.nodeId);
+                if (!node || (node.type !== "image" && node.type !== "video")) throw new Error("找不到图片或视频节点");
+                const storageKey = typeof node.metadata?.storageKey === "string" ? node.metadata.storageKey : "";
+                let blob = storageKey ? (node.type === "image" ? await getImageBlob(storageKey) : await getMediaBlob(storageKey)) : null;
+                if (!blob && typeof node.metadata?.content === "string" && node.metadata.content.startsWith("blob:")) {
+                    blob = await fetch(node.metadata.content).then((response) => response.ok ? response.blob() : null);
+                }
+                if (!blob) throw new Error("该节点的原始媒体文件不在当前浏览器缓存中");
+                result = await postCanvasMedia(endpoint, token, clientIdRef.current, payload.requestId, node.id, blob);
             } else if (payload.name === "canvas_create_attachment_nodes") {
                 const context = canvasContextRef.current;
                 if (!context) throw new Error(rt("openCanvasFirst"));

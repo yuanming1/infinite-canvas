@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, Copy, Download, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { ChevronRight, Copy, Download, GripVertical, Group, Image as ImageIcon, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
@@ -55,6 +55,7 @@ type CanvasNodeProps = {
     onRetryBatchImage?: (node: CanvasNodeData, imageId: string) => void;
     onDeleteBatchImage?: (nodeId: string, imageId: string) => void;
     onRetry?: (node: CanvasNodeData) => void;
+    onCancelVideoMerge?: (nodeId: string) => void;
     onViewImage?: (node: CanvasNodeData, imageId?: string) => void;
     onSelectReference?: (nodeId: string) => void;
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
@@ -75,6 +76,7 @@ type NodeContentRendererProps = {
     onStopEditing: () => void;
     mentionReferences: CanvasResourceReference[];
     onRetry?: (node: CanvasNodeData) => void;
+    onCancelVideoMerge?: (nodeId: string) => void;
     onToggleBatch?: () => void;
     onSetBatchPrimary?: (itemId: string) => void;
     onDuplicateBatchImage?: (imageId: string) => void;
@@ -120,6 +122,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onRetryBatchImage,
     onDeleteBatchImage,
     onRetry,
+    onCancelVideoMerge,
     onViewImage,
     onSelectReference,
     onContextMenu,
@@ -134,6 +137,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [titleDraft, setTitleDraft] = useState(data.title || "");
     const hasImageContent = data.type === CanvasNodeType.Image && Boolean(data.metadata?.content);
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
+    const hasMediaDragBar = data.type === CanvasNodeType.Video;
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
     const isGroup = data.type === CanvasNodeType.Group;
     const batchCount = data.type === CanvasNodeType.Image ? data.metadata?.images?.length || 0 : data.type === CanvasNodeType.Text ? data.metadata?.texts?.length || 0 : 0;
@@ -323,14 +327,29 @@ export const CanvasNode = React.memo(function CanvasNode({
                 else onContextMenu(event, data.id);
             }}
         >
-            {!referenceSelectionState && (isSelected || hovered || isEditingTitle) && (
-                <div className="absolute left-3 top-[-28px] z-[65] max-w-[calc(100%-24px)]" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+            {!referenceSelectionState && (hasMediaDragBar || isSelected || hovered || isEditingTitle) && (
+                <div
+                    className={hasMediaDragBar ? "absolute bottom-full left-0 z-[65] flex h-7 cursor-grab items-center gap-1 rounded px-2 active:cursor-grabbing hover:bg-black/5 dark:hover:bg-white/10" : "absolute left-3 top-[-28px] z-[65] flex max-w-[calc(100%-24px)] items-center gap-1 pb-2"}
+                    style={hasMediaDragBar ? { width: data.width * scale, transform: `scale(${1 / scale})`, transformOrigin: "bottom left" } : undefined}
+                    data-node-drag-handle={hasMediaDragBar ? data.id : undefined}
+                    title={hasMediaDragBar ? t("canvas.node.dragHint") : undefined}
+                    onMouseDown={(event) => {
+                        event.stopPropagation();
+                        if (hasMediaDragBar && !isEditingTitle && event.button === 0) { event.preventDefault(); onMouseDown(event, data.id); }
+                    }}
+                    onPointerDown={(event) => event.stopPropagation()}
+                >
+                    {hasMediaDragBar ? (
+                        <button type="button" className="grid size-5 shrink-0 cursor-grab place-items-center rounded opacity-60 transition hover:opacity-100 active:cursor-grabbing" style={{ color: theme.node.text }} title={t("canvas.node.dragHint")} aria-label={t("canvas.node.drag", { name: data.title || t("canvas.node.untitled") })}>
+                            <GripVertical className="size-3.5" />
+                        </button>
+                    ) : null}
                     {isEditingTitle ? (
                         <input
                             ref={titleInputRef}
                             value={titleDraft}
                             maxLength={64}
-                            className="h-6 max-w-full border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
+                            className="h-6 min-w-0 max-w-full border-0 border-b border-dashed bg-transparent px-0 text-left text-xs font-medium outline-none"
                             style={{ borderColor: theme.node.muted, color: theme.node.text }}
                             onChange={(event) => setTitleDraft(event.target.value)}
                             onBlur={finishTitleEditing}
@@ -345,7 +364,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                     ) : (
                         <button
                             type="button"
-                            className="block max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100"
+                            className={`block min-w-0 max-w-full truncate border-b border-dashed border-transparent px-0 py-0.5 text-left text-xs font-medium opacity-75 transition hover:border-current hover:opacity-100 ${hasMediaDragBar ? "cursor-grab active:cursor-grabbing" : ""}`}
                             style={{ color: theme.node.text }}
                             title={t("canvas.node.renameHint")}
                             onDoubleClick={(event) => {
@@ -368,9 +387,19 @@ export const CanvasNode = React.memo(function CanvasNode({
                     boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
                 }}
                 onMouseDown={(event) => {
-                    if (event.target instanceof Element && event.target.closest("[data-canvas-media]")) {
+                    const media = event.target instanceof Element ? event.target.closest("[data-canvas-media]") : null;
+                    if (media && !(media instanceof HTMLVideoElement)) {
                         event.stopPropagation();
                         return;
+                    }
+                    // 视频主体按下可拖动节点；底部原生控制条区域（宽度 14%、至多高度 30%）保留给播放器。
+                    if (media instanceof HTMLVideoElement) {
+                        const rect = media.getBoundingClientRect();
+                        const controlStrip = Math.min(rect.width * 0.14, rect.height * 0.3);
+                        if (event.clientY > rect.bottom - controlStrip) {
+                            event.stopPropagation();
+                            return;
+                        }
                     }
                     if (!referenceSelectionState) onMouseDown(event, data.id);
                     else if (event.button === 0 && referenceSelectionState === "available") {
@@ -421,6 +450,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onContentChange={onContentChange}
                         onStopEditing={() => setIsEditingContent(false)}
                         onRetry={onRetry}
+                        onCancelVideoMerge={onCancelVideoMerge}
                         onToggleBatch={() => onToggleBatch?.(data.id)}
                         onSetBatchPrimary={(itemId) => onSetBatchPrimary?.(data.id, itemId)}
                         onDuplicateBatchImage={(imageId) => onDuplicateBatchImage?.(data, imageId)}
@@ -465,7 +495,7 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && props.node.type === CanvasNodeType.Image) return <ImageNodeContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content))) return <TextContent {...props} />;
-    if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} />;
+    if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} node={props.node} onCancelVideoMerge={props.onCancelVideoMerge} />;
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
 
     const Renderer = nodeContentRenderers[props.node.type as CanvasNodeType];
@@ -480,14 +510,14 @@ function NodeContent(props: NodeContentRendererProps) {
     return <MissingPluginContent theme={props.theme} type={props.node.type} />;
 }
 
-const nodeContentRenderers = {
+const nodeContentRenderers: Partial<Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>> = {
     [CanvasNodeType.Text]: TextContent,
     [CanvasNodeType.Image]: ImageNodeContent,
     [CanvasNodeType.Config]: EmptyImageContent,
     [CanvasNodeType.Video]: VideoNodeContent,
     [CanvasNodeType.Audio]: AudioNodeContent,
     [CanvasNodeType.Group]: GroupNodeContent,
-} satisfies Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>;
+};
 
 function GroupNodeContent({ node, theme, groupChildCount }: NodeContentRendererProps) {
     const { t } = useTranslation();
@@ -504,12 +534,14 @@ function GroupNodeContent({ node, theme, groupChildCount }: NodeContentRendererP
     );
 }
 
-function LoadingContent({ theme }: Pick<NodeContentRendererProps, "theme">) {
+function LoadingContent({ theme, node, onCancelVideoMerge }: Pick<NodeContentRendererProps, "theme"> & Partial<Pick<NodeContentRendererProps, "node" | "onCancelVideoMerge">>) {
     const { t } = useTranslation();
+    const merge = node?.type === CanvasNodeType.Video ? node.metadata?.videoMerge : undefined;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">{t("canvas.node.generating")}</span>
+            <span className={merge ? "text-xs" : "text-[10px] tracking-[0.2em]"}>{merge ? t(`canvas.videoMerge.${merge.stage || "processing"}`) : t("canvas.node.generating")}{merge?.stage === "processing" && merge.progress !== undefined ? ` ${merge.progress}%` : ""}</span>
+            {merge && node && onCancelVideoMerge ? <button type="button" className="rounded-md px-3 py-1 text-xs transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onCancelVideoMerge(node.id); }}>{t("canvas.videoMerge.stop")}</button> : null}
         </div>
     );
 }
@@ -753,8 +785,6 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
             data-canvas-video={node.id}
             data-canvas-media
             data-canvas-no-zoom
-            onMouseDown={(event) => event.stopPropagation()}
-            onPointerDown={(event) => event.stopPropagation()}
         />
     );
 }

@@ -1,6 +1,6 @@
 {
   "name": "@basketikun/canvas-proxy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Minimal local forwarding proxy that lets the Infinite Canvas web app call AI provider APIs without CORS restrictions.",
   "license": "MIT",
   "type": "module",
@@ -16,9 +16,12 @@
     "start": "node index.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18.17"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "undici": "^6.29.1"
   }
 }

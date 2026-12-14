@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CanvasNodeType, canvasGraphSchema, canvasNodeSchema, connectionSchema, nodeMetadataSchema, type CanvasGraph, type CanvasNodeData, type CanvasNodeMetadata, type CanvasConnection } from "../schema/canvas.js";
 import { applyGroupSelection, applyUngroupSelection, collectGroupMemberNodes, getGroupWrapRect, setGroupMembers } from "./groups.js";
+import { removeComposerReferences } from "../config-references.js";
 
 export type CanvasDocumentOp =
     | { type: "add_node"; node: CanvasNodeData }
@@ -15,6 +16,15 @@ export type CanvasDocumentOp =
     | { type: "replace_graph"; graph: CanvasGraph };
 
 const nodePropertiesSchema = canvasNodeSchema.omit({ metadata: true });
+
+function withoutComposerReferences(node: CanvasNodeData, removed: ReadonlySet<string>) {
+    const metadata = node.metadata;
+    if (!metadata) return node;
+    const composerContent = metadata.composerContent === undefined ? undefined : removeComposerReferences(metadata.composerContent, removed);
+    const autoReferences = metadata.autoReferences?.filter((id) => !removed.has(id));
+    if (composerContent === metadata.composerContent && autoReferences?.length === metadata.autoReferences?.length) return node;
+    return { ...node, metadata: { ...metadata, composerContent, autoReferences } };
+}
 const nodePatchSchema = canvasNodeSchema.pick({ type: true, title: true, position: true, width: true, height: true, metadata: true }).partial();
 
 export const canvasDocumentOpSchema: z.ZodType<CanvasDocumentOp> = z.discriminatedUnion("type", [
@@ -79,11 +89,31 @@ export function applyOps<T extends CanvasGraph>(document: T, ops: CanvasDocument
             case "delete_node": {
                 const ids = new Set(op.ids);
                 if (op.ids.some((id) => !nodes.some((node) => node.id === id))) throw new Error("NODE_NOT_FOUND");
-                nodes = nodes.filter((node) => !ids.has(node.id)).map((node) => node.metadata?.groupId && ids.has(node.metadata.groupId) ? { ...node, metadata: { ...node.metadata, groupId: undefined } } : node);
+                nodes = nodes.filter((node) => !ids.has(node.id)).map((node) => {
+                    if (node.metadata?.groupId && ids.has(node.metadata.groupId)) node = { ...node, metadata: { ...node.metadata, groupId: undefined } };
+                    return withoutComposerReferences(node, ids);
+                });
                 connections = connections.filter((edge) => !ids.has(edge.fromNodeId) && !ids.has(edge.toNodeId));
                 break;
             }
-            case "delete_connections": connections = op.all ? [] : connections.filter((edge) => !op.ids.includes(edge.id)); break;
+            case "delete_connections": {
+                const ids = new Set(op.ids);
+                const removedByTarget = new Map<string, Set<string>>();
+                for (const edge of connections) {
+                    if (!op.all && !ids.has(edge.id)) continue;
+                    const removed = removedByTarget.get(edge.toNodeId) ?? new Set<string>();
+                    removed.add(edge.fromNodeId);
+                    removedByTarget.set(edge.toNodeId, removed);
+                }
+                connections = op.all ? [] : connections.filter((edge) => !ids.has(edge.id));
+                nodes = nodes.map((node) => {
+                    const removed = removedByTarget.get(node.id);
+                    if (!removed) return node;
+                    for (const edge of connections) if (edge.toNodeId === node.id) removed.delete(edge.fromNodeId);
+                    return withoutComposerReferences(node, removed);
+                });
+                break;
+            }
             case "connect_nodes": {
                 const edge = op.connection;
                 if (!nodes.some((node) => node.id === edge.fromNodeId) || !nodes.some((node) => node.id === edge.toNodeId)) throw new Error("NODE_NOT_FOUND");

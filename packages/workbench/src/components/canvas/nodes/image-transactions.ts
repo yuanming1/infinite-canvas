@@ -14,6 +14,9 @@ function primaryImageMetadata(image?: ImageSlot) {
         naturalHeight: image?.naturalHeight,
         bytes: image?.bytes,
         mimeType: image?.mimeType,
+        imageDescription: image?.imageDescription,
+        imageDescriptionTags: image?.imageDescriptionTags && [...image.imageDescriptionTags],
+        imageDescriptionSource: image?.imageDescriptionSource,
         primaryImageId: image?.id,
         status: image?.status ?? "idle",
         errorDetails: image?.errorDetails,
@@ -34,7 +37,7 @@ export function buildImageSlotSelection(node: ReadonlyCanvasNode, slotId: string
 export function buildImageSlotRemoval(node: ReadonlyCanvasNode, slotId: string): CanvasDocumentOp {
     const current = node.metadata?.images;
     if (!current?.some((image) => image.id === slotId)) throw new PluginError("PLUGIN_NOT_FOUND");
-    const images = current.filter((image) => image.id !== slotId).map((image) => ({ ...image }));
+    const images = current.filter((image) => image.id !== slotId).map((image) => ({ ...image, imageDescriptionTags: image.imageDescriptionTags && [...image.imageDescriptionTags] }));
     const removedPrimary = (node.metadata?.primaryImageId || current[0]?.id) === slotId;
     return { type: "update_node", id: node.id, metadata: {
         images,

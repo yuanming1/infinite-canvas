@@ -1,4 +1,4 @@
-import { FileText, Image as ImageIcon, Music2, Plus, Puzzle, Video, X } from "lucide-react";
+import { Copy, FileText, Image as ImageIcon, Music2, Plus, Puzzle, Video, X } from "lucide-react";
 import { HoverCard } from "radix-ui";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -7,25 +7,54 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { MediaPlayer } from "@workbench/components/media-player";
 import { readNodeResource, useNodeRegistryVersion } from "@workbench/lib/canvas/node-registry";
-import { getGroupResourceNodes } from "@workbench/lib/canvas/canvas-resource-references";
-import { getImagePreviewRevision, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
+import { blobToDataUrl, getImagePreviewRevision, loadImagePreview, previewUrlFor, readImageBlob, subscribeImagePreviews } from "@workbench/services/image-storage";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
-import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import { nodePreviewImage } from "@infinite-canvas/plugin-sdk/builtin";
 import { PluginError, getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { executeCommand } from "@workbench/lib/plugins/commands";
 import type { ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 
-export function CanvasNodeReferenceBar({ nodeId, scope, nodes, connectedNodes, onDisconnect, onStartSelection }: { nodeId: string; scope: ScopeBinding; nodes: readonly ReadonlyCanvasNode[]; connectedNodes: readonly ReadonlyCanvasNode[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void }) {
+export function CanvasNodeReferenceBar({ nodeId, scope, references, onDisconnect, onStartSelection }: { nodeId: string; scope: ScopeBinding; references: readonly { node: ReadonlyCanvasNode; sourceId: string; label: string }[]; onDisconnect: (sourceId: string, resourceId: string) => void; onStartSelection: (nodeId: string) => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useNodeRegistryVersion((state) => state.version);
-    const references = connectedNodes.flatMap((sourceNode) => (sourceNode.type === CanvasNodeType.Group ? getGroupResourceNodes(sourceNode.id, nodes, "render", scope) : [sourceNode]).map((node) => ({ node, sourceNodeId: sourceNode.id })));
+    const copy = async () => {
+        try {
+            const images = references.flatMap(({ node }) => {
+                const resource = readNodeResource(node, "render", scope);
+                return resource?.kind === "image" ? [resource] : [];
+            });
+            const blobs = Promise.all(images.map((image) => readImageBlob(image.storageKey, image.url, { signal: scope.signal })));
+            const html = blobs.then(async (items) => new Blob([(await Promise.all(items.map(blobToDataUrl))).map((url) => `<img src="${url}">`).join("")], { type: "text/html" }));
+            const png = images.length === 1 ? blobs.then(async ([blob]) => {
+                if (blob.type === "image/png") return blob;
+                const bitmap = await createImageBitmap(blob);
+                try {
+                    const canvas = document.createElement("canvas");
+                    canvas.width = bitmap.width;
+                    canvas.height = bitmap.height;
+                    const context = canvas.getContext("2d");
+                    if (!context) throw new Error("无法复制图片");
+                    context.drawImage(bitmap, 0, 0);
+                    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => result ? resolve(result) : reject(new Error("无法复制图片")), "image/png"));
+                } finally {
+                    bitmap.close();
+                }
+            }) : undefined;
+            await navigator.clipboard.write([new ClipboardItem({ "text/html": html, ...(png && { "image/png": png }) })]);
+            void toast.success("已复制参考图");
+        } catch {
+            if (!scope.signal.aborted) void toast.error("复制参考图失败", workbenchMessageOptions.error);
+        }
+    };
     return (
         <div className="mb-2">
-            <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>参考内容</div>
+            <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium" style={{ color: theme.node.muted }}>
+                <span>参考内容{references.length ? `（${references.length}）` : ""}</span>
+                {references.some(({ node }) => readNodeResource(node, "render", scope)?.kind === "image") && <button type="button" className="rounded p-1 hover:bg-muted" aria-label="复制全部参考图" title="复制全部参考图" onClick={() => void copy()}><Copy className="size-3.5" /></button>}
+            </div>
             <div className="thin-scrollbar flex min-h-12 gap-2 overflow-x-auto pb-1">
-                {references.map(({ node, sourceNodeId }) => <ReferenceItem key={`${sourceNodeId}:${node.id}`} node={node} scope={scope} onRemove={() => onDisconnect?.(sourceNodeId, nodeId)} />)}
+                {references.map(({ node, sourceId, label }) => <ReferenceItem key={node.id} node={node} label={label} scope={scope} onRemove={() => onDisconnect(sourceId, node.id)} />)}
                 <button type="button" className="grid size-12 shrink-0 place-items-center rounded-xl border bg-transparent transition hover:opacity-70" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }} title="从画布选择参考节点" onClick={() => onStartSelection?.(nodeId)}>
                     <Plus className="size-4" />
                 </button>
@@ -34,11 +63,11 @@ export function CanvasNodeReferenceBar({ nodeId, scope, nodes, connectedNodes, o
     );
 }
 
-function ReferenceItem({ node, scope, onRemove }: { node: ReadonlyCanvasNode; scope: ScopeBinding; onRemove: () => void }) {
+function ReferenceItem({ node, label, scope, onRemove }: { node: ReadonlyCanvasNode; label: string; scope: ScopeBinding; onRemove: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const resource = readNodeResource(node, "render", scope);
-    const thumbnail = resource?.kind === "image" ? previewUrlFor(resource.storageKey) : undefined;
+    const thumbnail = resource?.kind === "image" ? previewUrlFor(resource.storageKey) || resource.url : undefined;
     const [failed, setFailed] = useState<string>();
     const trigger = useRef<HTMLDivElement>(null);
     const [popover, setPopover] = useState<AbortController | null>(null);
@@ -50,11 +79,11 @@ function ReferenceItem({ node, scope, onRemove }: { node: ReadonlyCanvasNode; sc
             if (open) { if (!popover) setPopover(new AbortController()); }
             else { popover?.abort(); setPopover(null); }
         }}>
-            <HoverCard.Trigger asChild><div ref={trigger} tabIndex={0} aria-label={node.title} className="group relative grid size-12 shrink-0 place-items-center rounded-xl border" style={{ background: theme.toolbar.activeBg, borderColor: theme.toolbar.border }}>
+            <HoverCard.Trigger asChild><div ref={trigger} tabIndex={0} aria-label={`${label} ${node.title}`} className="group relative grid size-12 shrink-0 place-items-center rounded-xl border" style={{ background: theme.toolbar.activeBg, borderColor: theme.toolbar.border }}>
                 <span className="grid size-full place-items-center overflow-hidden rounded-[inherit]">
                     {thumbnail && thumbnail !== failed ? <img src={thumbnail} alt="" onError={() => setFailed(thumbnail)} className="size-full object-cover" /> : <Icon className="size-4 opacity-65" />}
                 </span>
-                <button type="button" className="absolute right-0 top-0 grid size-5 place-items-center rounded-full border opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-visible:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} aria-label="断开参考连接" title="断开参考连接" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onRemove(); }}><X className="size-3" /></button>
+                <button type="button" className="absolute right-0 top-0 grid size-5 place-items-center rounded-full border opacity-0 shadow-sm transition-opacity group-hover:opacity-100 focus-visible:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border }} aria-label={`移除${label}`} title={`移除${label}`} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); onRemove(); }}><X className="size-3" /></button>
             </div></HoverCard.Trigger>
             <HoverCard.Portal container={trigger.current?.closest<HTMLElement>('[role="dialog"]')}>
                 <HoverCard.Content side="top" align="start" sideOffset={6} collisionPadding={8} data-canvas-shortcuts-ignore data-canvas-no-zoom

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
+import { ArrowUp, LoaderCircle, Maximize2, Sparkles, Square } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { toast } from "sonner";
@@ -27,6 +27,10 @@ import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resourc
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import { CanvasAutoReferenceDialog } from "./canvas-auto-reference-dialog";
+import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { getComposerImageLabels, parseComposerTokens, removeComposerReferences } from "@infinite-canvas/shared/canvas/config-references";
+import { getGroupResourceNodes } from "@workbench/lib/canvas/canvas-resource-references";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -40,7 +44,6 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const { node, isGenerating: isRunning } = ctx;
     const nodes = ctx.getNodes();
     const connectedNodes = ctx.getUpstream();
-    const mentionReferences = buildNodeMentionReferences(node, nodes, ctx.getConnections(), ctx.scope);
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -50,9 +53,23 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const config = fixedRatio ? { ...nodeConfig, size: computeMediaSize(inferMediaScale(nodeConfig.size) === "auto" ? "2k" : inferMediaScale(nodeConfig.size), fixedRatio), count: "1" } : nodeConfig;
     const hasTextContent = mode === "text" && Boolean(node.metadata?.content);
     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
-    const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
+    const savedPrompt = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
+    const mentionReferences = buildNodeMentionReferences(node, nodes, ctx.getConnections(), ctx.scope, prompt);
+    const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
+    const byId = new Map(nodes.map((item) => [item.id, item]));
+    const referenceSources = new Map<string, string>();
+    for (const source of connectedNodes) {
+        const resources = source.type === CanvasNodeType.Group ? getGroupResourceNodes(source.id, nodes, "render", ctx.scope) : [source];
+        for (const resource of resources) if (!referenceSources.has(resource.id)) referenceSources.set(resource.id, source.id);
+    }
+    const barReferences = mentionReferences.flatMap(({ nodeId, label }) => {
+        const resource = byId.get(nodeId);
+        return resource && nodeId !== node.id ? [{ node: resource, sourceId: referenceSources.get(nodeId) ?? nodeId, label }] : [];
+    });
     const [expanded, setExpanded] = useState(false);
+    const [autoReferenceOpen, setAutoReferenceOpen] = useState(false);
+    const autoReferences = node.metadata?.autoReferences || [];
     const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); };
     const onConfigChange = (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => {
         const current = ctx.getNode(nodeId);
@@ -62,20 +79,29 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
         void ctx.commands.execute(canvasApply, { ops: [{ type: "update_node", id: nodeId, metadata: patch, patch: size }] }, { scope: ctx.scope }).catch(report);
     };
     const onStartReferenceSelection = (nodeId: string) => { void hostActions.nodeSelectReferences({ nodeId }, ctx.scope.signal).catch(report); };
-    const onDisconnectReference = (fromNodeId: string, toNodeId: string) => {
-        const ids = ctx.getConnections().filter((edge) => edge.fromNodeId === fromNodeId && edge.toNodeId === toNodeId).map((edge) => edge.id);
-        void ctx.commands.execute(canvasApply, { ops: [{ type: "delete_connections", ids }] }, { scope: ctx.scope }).catch(report);
+    const onDisconnectReference = (fromNodeId: string, resourceId: string) => {
+        const source = byId.get(fromNodeId);
+        const removed = new Set([fromNodeId, resourceId]);
+        if (source?.type === CanvasNodeType.Group) {
+            for (const child of getGroupResourceNodes(source.id, nodes, "render", ctx.scope)) removed.add(child.id);
+        }
+        const next = removeComposerReferences(prompt, removed);
+        const ids = ctx.getConnections().filter((edge) => edge.fromNodeId === fromNodeId && edge.toNodeId === node.id).map((edge) => edge.id);
+        void ctx.commands.execute(canvasApply, { ops: [
+            ...(ids.length ? [{ type: "delete_connections" as const, ids }] : []),
+            { type: "update_node", id: node.id, metadata: { composerContent: next, autoReferences: autoReferences.filter((id) => !removed.has(id)) } },
+        ] }, { scope: ctx.scope }).then(() => setPrompt(next)).catch(report);
     };
 
-    // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
     useEffect(() => {
-        setPrompt(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [node.id]);
+        setPrompt(savedPrompt);
+    }, [node.id, savedPrompt]);
 
     const updatePrompt = (value: string) => {
-        setPrompt(value);
-        onConfigChange(node.id, { composerContent: value });
+        const next = removeUnreadableImageRows(prompt, value);
+        setPrompt(next);
+        const used = new Set(parseComposerTokens(next).flatMap((token) => token.type === "reference" ? [token.nodeId] : []));
+        onConfigChange(node.id, { composerContent: next, autoReferences: autoReferences.filter((id) => used.has(id)) });
     };
 
     const submit = () => {
@@ -101,8 +127,9 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+            <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} references={barReferences} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
             <CanvasPromptChipInput
+                stableReferences
                 value={prompt}
                 references={mentionReferences}
                 onChange={updatePrompt}
@@ -117,6 +144,9 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                     <Tooltip><TooltipTrigger asChild>
                         <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-full" style={{ color: theme.node.text }} onClick={openExpandedEditor} aria-label="放大编辑"><Maximize2 className="size-3.5" /></Button>
                     </TooltipTrigger><TooltipContent>放大编辑</TooltipContent></Tooltip>
+                    <Tooltip><TooltipTrigger asChild>
+                        <Button type="button" variant="ghost" size="icon-sm" onClick={() => setAutoReferenceOpen(true)} aria-label="自动引用图片"><Sparkles className="size-3.5" /></Button>
+                    </TooltipTrigger><TooltipContent>自动引用图片</TooltipContent></Tooltip>
                     <CanvasPromptLibrary onSelect={updatePrompt} />
                     {mode === "image" ? (
                         <>
@@ -170,8 +200,9 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
             </div>
             <CanvasDialog title="编辑提示词" open={expanded} width={760} onClose={() => setExpanded(false)}>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-                    <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
+                    <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} references={barReferences} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection(nodeId); }} />
                     <CanvasPromptChipInput
+                        stableReferences
                         value={prompt}
                         references={mentionReferences}
                         onChange={updatePrompt}
@@ -181,8 +212,23 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                     />
                 </div>
             </CanvasDialog>
+            {autoReferenceOpen && <CanvasAutoReferenceDialog prompt={prompt} nodes={nodes.filter((item) => item.id !== node.id)}
+                previous={autoReferences} config={{ ...globalConfig, model: resolveModelForCapability(globalConfig, globalConfig.textModel, "text") }}
+                signal={ctx.scope.signal} onClose={() => setAutoReferenceOpen(false)} onApply={async (next, ids) => {
+                    await ctx.updateMetadata({ composerContent: next, autoReferences: ids });
+                    setPrompt(next);
+                }} />}
         </div>
     );
+}
+
+function removeUnreadableImageRows(previous: string, value: string) {
+    const before = getComposerImageLabels(previous);
+    const after = getComposerImageLabels(value);
+    const removed = new Set([...before.keys()].filter((label) => !after.has(label)));
+    if (!removed.size) return value;
+    return value.replace(/^[ \t]*@\[(图片\d+)\][ \t]*=[^\r\n]*(?:\r?\n|$)/gm, (row, label: string) => removed.has(label) ? "" : row)
+        .replace(/@\[(图片\d+)\]|@(图片\d+)(?!\d)/g, (marker, bracketed, plain) => removed.has(bracketed || plain) ? "" : marker);
 }
 
 function buildNodeConfig(globalConfig: AiConfig, node: ReadonlyCanvasNode, mode: CanvasNodeGenerationMode): AiConfig {

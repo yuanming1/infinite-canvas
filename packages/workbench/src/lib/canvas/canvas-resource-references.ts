@@ -3,6 +3,7 @@ import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 import { previewUrlFor } from "@workbench/services/image-storage";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import type { ReadonlyCanvasNode, ReadonlyCanvasConnection } from "@infinite-canvas/plugin-sdk";
 import type { ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 
@@ -31,21 +32,36 @@ export type CanvasResourceReference = {
     active: boolean;
 };
 
-export function buildNodeMentionReferences(node: ReadonlyCanvasNode, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], binding?: ScopeBinding) {
-    return labelResourceNodes(getMentionResourceNodes(node.id, nodes, connections, binding), true, binding);
+export function buildNodeMentionReferences(node: ReadonlyCanvasNode, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], binding?: ScopeBinding, prompt?: string) {
+    return labelResourceNodes(getMentionResourceNodes(node.id, nodes, connections, binding, prompt), true, binding);
 }
 
-export function getMentionResourceNodes<T extends ReadonlyCanvasNode>(nodeId: string, nodes: readonly T[], connections: readonly ReadonlyCanvasConnection[], binding?: ScopeBinding) {
-    const ownInputs = expandGroupResourceNodes(getGenerationResourceNodes(nodeId, nodes, connections, "render", binding), nodes, binding);
+export function getMentionResourceNodes<T extends ReadonlyCanvasNode>(nodeId: string, nodes: readonly T[], connections: readonly ReadonlyCanvasConnection[], binding?: ScopeBinding, prompt?: string) {
+    const ownInputs = expandGroupResourceNodes(getGenerationResourceNodes(nodeId, nodes, connections, "render", binding, prompt), nodes, binding);
     if (ownInputs.length) return ownInputs;
     const node = nodes.find((item) => item.id === nodeId);
     return node && isResourceNode(node, "render", binding) ? [node] : [];
 }
 
-export function getGenerationResourceNodes<T extends ReadonlyCanvasNode>(nodeId: string, nodes: readonly T[], connections: readonly ReadonlyCanvasConnection[], mode: "render" | "execute", binding?: ScopeBinding) {
-    return connections
-        .filter((connection) => connection.toNodeId === nodeId)
-        .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
+export function getGenerationResourceNodes<T extends ReadonlyCanvasNode>(nodeId: string, nodes: readonly T[], connections: readonly ReadonlyCanvasConnection[], mode: "render" | "execute", binding?: ScopeBinding, prompt?: string) {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const node = byId.get(nodeId);
+    const content = prompt ?? node?.metadata?.composerContent ?? node?.metadata?.prompt ?? "";
+    const connected = new Set(connections.filter((edge) => edge.toNodeId === nodeId).map((edge) => edge.fromNodeId));
+    const members = new Set<string>();
+    for (const id of connected) {
+        if (byId.get(id)?.type !== CanvasNodeType.Group) continue;
+        for (const child of getGroupResourceNodes(id, nodes, mode, binding)) members.add(child.id);
+    }
+    const ordered = new Set<string>();
+    for (const token of parseComposerTokens(content)) {
+        if (token.type !== "reference" || token.nodeId === nodeId) continue;
+        const source = byId.get(token.nodeId);
+        if (connected.has(token.nodeId) || members.has(token.nodeId) || source?.type === CanvasNodeType.Image) ordered.add(token.nodeId);
+    }
+    for (const id of connected) ordered.add(id);
+    return [...ordered]
+        .map((id) => byId.get(id))
         .filter((node): node is T => Boolean(node && isCanvasReferenceNode(node, nodes, mode, binding)));
 }
 

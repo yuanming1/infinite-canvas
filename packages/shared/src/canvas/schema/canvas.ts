@@ -15,6 +15,9 @@ export type CanvasImageGenerationType = "generation" | "edit";
 export const nodeImageSchema = z.object({
     id: z.string(), status: nodeStatusSchema, errorDetails: z.string().optional(), content: z.string(),
     storageKey: z.string().optional(), naturalWidth: z.number(), naturalHeight: z.number(), bytes: z.number(), mimeType: z.string(),
+    imageDescription: z.string().optional(),
+    imageDescriptionTags: z.array(z.string()).optional(),
+    imageDescriptionSource: z.string().optional(),
 });
 export type CanvasNodeImage = z.infer<typeof nodeImageSchema>;
 export const nodeTextSchema = z.object({ id: z.string(), status: nodeStatusSchema, errorDetails: z.string().optional(), content: z.string() });
@@ -68,6 +71,11 @@ export const nodeMetadataSchema = z.object({
     audioSpeed: z.string().optional(),
     audioInstructions: z.string().optional(),
     references: z.array(canvasMediaReferenceSchema).optional(),
+    autoReferences: z.array(z.string()).optional(),
+    regeneratedFrom: z.string().optional(),
+    imageDescription: z.string().optional(),
+    imageDescriptionTags: z.array(z.string()).optional(),
+    imageDescriptionSource: z.string().optional(),
     attachments: z.array(z.object({ slot: z.string(), storageKey: z.string() })).optional(),
     mediaKind: mediaKindSchema.optional(),
     naturalWidth: z.number().optional(),

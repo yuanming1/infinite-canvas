@@ -43,7 +43,7 @@ type NodeGenerationGroupInput = {
 export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
 
 export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding): NodeGenerationContext {
-    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, "execute", binding);
+    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, "execute", binding, prompt);
     const tokens = parseComposerTokens(prompt);
     if (tokens.some((token) => token.type === "reference")) {
         return buildComposerGenerationContext(inputs, tokens);
@@ -78,27 +78,35 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], tokens: R
     const counts = { image: 0, video: 0, audio: 0, text: 0 };
     let nextPrompt = "";
 
+    const register = (resource: NodeGenerationResourceInput) => {
+        let label = labelByNodeId.get(resource.nodeId);
+        if (!label) {
+            label = generationLabel(resource.type, counts[resource.type]++);
+            labelByNodeId.set(resource.nodeId, label);
+            signals.push(resource.signal);
+            if (resource.type === "text") textBlocks.push(textBlock(label, resource.text || ""));
+            else selectedInputs.push(resource);
+        }
+        return resource.type === "text" ? `【${label}】` : label;
+    };
+
     for (const token of tokens) {
         if (token.type === "text") {
             nextPrompt += token.value;
             continue;
         }
         const input = inputByNodeId.get(token.nodeId);
-        if (input) {
-            const labels = flattenGenerationInputs([input]).map((resource) => {
-                let label = labelByNodeId.get(resource.nodeId);
-                if (!label) {
-                    label = generationLabel(resource.type, counts[resource.type]++);
-                    labelByNodeId.set(resource.nodeId, label);
-                    signals.push(resource.signal);
-                    if (resource.type === "text") textBlocks.push(textBlock(label, resource.text || ""));
-                    else selectedInputs.push(resource);
-                }
-                return resource.type === "text" ? `【${label}】` : label;
-            });
-            nextPrompt += labels.join("、");
+        if (!input) {
+            nextPrompt += token.value;
+            continue;
         }
+        const label = flattenGenerationInputs([input]).map(register).join("、");
+        const declaration = /(^|\n)([ \t]*)@\[图片\d+\][ \t]*=[ \t]*$/.exec(nextPrompt);
+        nextPrompt = declaration && token.value.startsWith("@[node:")
+            ? nextPrompt.slice(0, declaration.index) + declaration[1] + declaration[2] + label + " ="
+            : nextPrompt + label;
     }
+    for (const resource of flattenGenerationInputs(inputs)) register(resource);
 
     if (textBlocks.length) nextPrompt = `${nextPrompt}\n\n${textBlocks.join("\n\n")}`;
     const referenceImages = selectedInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
@@ -118,8 +126,8 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], tokens: R
     };
 }
 
-export function buildNodeGenerationInputs(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], mode: "render" | "execute" = "render", binding?: ScopeBinding): NodeGenerationInput[] {
-    return getGenerationResourceNodes(nodeId, nodes, connections, mode, binding).flatMap((node): NodeGenerationInput[] => {
+export function buildNodeGenerationInputs(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], mode: "render" | "execute" = "render", binding?: ScopeBinding, prompt?: string): NodeGenerationInput[] {
+    return getGenerationResourceNodes(nodeId, nodes, connections, mode, binding, prompt).flatMap((node): NodeGenerationInput[] => {
         if (node.type === CanvasNodeType.Group) {
             const children = getGroupResourceNodes(node.id, nodes, mode, binding).flatMap((child) => readNodeGenerationResource(child, mode, binding));
             return children.length ? [{ nodeId: node.id, type: "group", title: node.title, children }] : [];

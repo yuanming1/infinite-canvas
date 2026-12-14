@@ -8,6 +8,7 @@ import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { isImeComposing, isPlainEnterKey } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CanvasResourceReference } from "@workbench/lib/canvas/canvas-resource-references";
+import { formatConfigReference, parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import { useImagePreview } from "@workbench/hooks/use-image-preview";
 import { getImagePreviewRevision, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
 
@@ -19,6 +20,7 @@ type Props = {
     className?: string;
     style?: CSSProperties;
     placeholder?: string;
+    stableReferences?: boolean;
 };
 
 type MentionState = {
@@ -32,7 +34,7 @@ type Token =
 
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
-export function CanvasPromptChipInput({ value, references, onChange, onSubmit, className, style, placeholder }: Props) {
+export function CanvasPromptChipInput({ value, references, onChange, onSubmit, className, style, placeholder, stableReferences }: Props) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
     const composingRef = useRef(false);
@@ -56,6 +58,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
 
     const activeReferences = useMemo(() => references.filter((item) => item.active), [references]);
     const referenceByLabel = useMemo(() => new Map(activeReferences.map((item) => [item.label, item])), [activeReferences]);
+    const referenceById = useMemo(() => new Map(activeReferences.map((item) => [item.nodeId, item])), [activeReferences]);
     // Match longer labels first so a shorter label cannot split a longer one.
     const activeLabels = useMemo(() => Array.from(new Set(activeReferences.map((item) => item.label))).sort((a, b) => b.length - a.length), [activeReferences]);
     const tokens = useMemo(() => parseTokens(value, activeLabels), [value, activeLabels]);
@@ -73,7 +76,12 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         if (!editor) return;
         if (editor.contains(document.activeElement) && value === lastEmittedRef.current) return;
         editor.textContent = "";
-        tokens.forEach((token) => {
+        if (stableReferences) {
+            for (const token of parseComposerTokens(value)) {
+                const reference = token.type === "reference" ? referenceById.get(token.nodeId) : undefined;
+                editor.append(reference ? createReferenceChip(reference, theme, openReferenceImage, token.value) : document.createTextNode(token.value));
+            }
+        } else tokens.forEach((token) => {
             if (token.type === "text") {
                 editor.append(document.createTextNode(token.value));
                 return;
@@ -83,7 +91,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
             else editor.append(document.createTextNode(token.label));
         });
         lastEmittedRef.current = value;
-    }, [tokens, referenceByLabel, theme, value, openReferenceImage, previewRevision]);
+    }, [tokens, referenceByLabel, referenceById, stableReferences, theme, value, openReferenceImage, previewRevision]);
 
     const emit = (next: string) => {
         lastEmittedRef.current = next;
@@ -117,7 +125,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
         const editor = editorRef.current;
         if (!editor) return;
         removeActiveMention();
-        const chip = createReferenceChip(reference, theme, openReferenceImage);
+        const chip = createReferenceChip(reference, theme, openReferenceImage, stableReferences ? formatConfigReference(reference.nodeId) : reference.label);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -294,15 +302,15 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
     );
 }
 
-function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (reference: CanvasResourceReference) => void) {
+function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (reference: CanvasResourceReference) => void, value = reference.label) {
     const wrapper = document.createElement(reference.kind === "image" ? "button" : "span");
     wrapper.contentEditable = "false";
-    wrapper.dataset.refLabel = reference.label;
+    wrapper.dataset.refLabel = value;
     if (reference.kind === "image") {
         wrapper.setAttribute("type", "button");
         wrapper.setAttribute("aria-label", `预览${reference.label}`);
         wrapper.className = "mx-px inline-flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded align-middle";
-        const preview = previewUrlFor(reference.storageKey);
+        const preview = previewUrlFor(reference.storageKey) || reference.sourceUrl;
         if (preview) {
             const image = document.createElement("img");
             image.src = preview;
@@ -312,13 +320,13 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
             wrapper.appendChild(image);
         } else wrapper.textContent = reference.label;
         wrapper.addEventListener("pointerdown", (event) => {
-            if (event.button !== 0) return;
+            if (!(event instanceof window.PointerEvent) || event.button !== 0) return;
             event.preventDefault();
             event.stopPropagation();
             wrapper.closest<HTMLElement>('[contenteditable="true"]')?.focus({ preventScroll: true });
         });
         wrapper.addEventListener("keydown", (event) => {
-            if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+            if (event instanceof window.KeyboardEvent && (event.key === "Enter" || event.key === " ")) event.stopPropagation();
         });
         wrapper.addEventListener("click", (event) => {
             event.preventDefault();

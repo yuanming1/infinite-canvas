@@ -14,7 +14,7 @@ import { AGENT_PROMPT, loadConfig, VERSION } from "../config.js";
 type CallTool = (name: string, input: unknown, clientId?: string, projectId?: string, signal?: AbortSignal) => Promise<unknown>;
 const routing = { projectId: z.string().optional().describe("首次读取返回的项目 ID；后续传入可阻止误操作切换后的画布。") };
 const builtins: Tool[] = toolNames.map(name => {
-    const readOnlyHint = ["canvas_get_state", "canvas_get_nodes", "canvas_list_models", "canvas_list_references", "canvas_view_image", "generation_get_status", "prompts_search", "assets_list"].includes(name);
+    const readOnlyHint = ["canvas_get_state", "canvas_get_nodes", "canvas_list_models", "canvas_list_references", "canvas_view_image", "canvas_export_media", "generation_get_status", "prompts_search", "assets_list"].includes(name);
     return { name, description: toolDescriptions[name], inputSchema: toJsonSchemaCompat(toolInputSchemas[name].extend(routing)) as Tool["inputSchema"],
         annotations: { readOnlyHint, ...(readOnlyHint && { destructiveHint: false, idempotentHint: true }) } };
 });

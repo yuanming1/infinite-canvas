@@ -18,6 +18,7 @@ import { type ServerConfig } from "../config.js";
 import { logger } from "../utils/logger.js";
 import { createCanvasMcpServer } from "./mcp.js";
 import { canvasToolError } from "@infinite-canvas/shared/canvas/tools/errors";
+import { exportCanvasMedia } from "./canvas-media-export.js";
 
 export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession, options?: { storage: FsStorage; tasks?: ModelTasks; web?: RequestHandler; plugins?: PluginManager }) {
     const app = express();
@@ -64,15 +65,21 @@ export function createCanvasHttpApp(config: ServerConfig, session: CanvasSession
     app.post("/api/tools/list", async (req, res) => {
         res.json({ ok: true, result: await session.listPluginTools(req.body.clientId, req.body.projectId, requestSignal(res)) });
     });
+    const callCanvasTool = async (name: string, input: unknown, clientId?: string, projectId?: string, signal?: AbortSignal) => {
+        const result = await session.callTool(name, input, clientId, projectId, signal);
+        if (name !== "canvas_export_media") return result;
+        if (!options?.storage) throw new Error("CANVAS_TOOL_FAILED");
+        return exportCanvasMedia(options.storage, result, input, signal);
+    };
     app.post("/api/tools", async (req, res) => {
-        res.json({ ok: true, result: await session.callTool(req.body.name, req.body.input, req.body.clientId, req.body.projectId, requestSignal(res)) });
+        res.json({ ok: true, result: await callCanvasTool(req.body.name, req.body.input, req.body.clientId, req.body.projectId, requestSignal(res)) });
     });
     app.post("/mcp", async (req, res) => {
         const targetClientId = req.headers["x-canvas-client-id"] as string | undefined;
         const projectId = req.headers["x-canvas-project-id"] as string | undefined;
         const connection = requestSignal(res);
         const server = createCanvasMcpServer(
-            (name, input, clientId, requestedProjectId, signal) => session.callTool(name, input, targetClientId ?? clientId, projectId ?? requestedProjectId, signal ? AbortSignal.any([connection, signal]) : connection),
+            (name, input, clientId, requestedProjectId, signal) => callCanvasTool(name, input, targetClientId ?? clientId, projectId ?? requestedProjectId, signal ? AbortSignal.any([connection, signal]) : connection),
             signal => session.listPluginTools(targetClientId, projectId, AbortSignal.any([connection, signal])),
         );
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

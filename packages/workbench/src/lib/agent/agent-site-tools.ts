@@ -18,6 +18,7 @@ export const SITE_TOOL_NAMES = [
     "canvas_list_references",
     "canvas_insert_media",
     "canvas_view_image",
+    "canvas_export_media",
     "generation_get_status",
     "prompts_search",
     "assets_list",
@@ -78,6 +79,16 @@ export async function runSiteTool(name: SiteToolName, input: SiteToolInput, cont
             if (active?.applyOps !== current.applyOps || active.snapshot.projectId !== projectId) throw new Error("CANVAS_CHANGED");
             useAgentStore.getState().setCanvasContext({ ...current, snapshot: next });
             return { nodeId: id, nodeType: media.nodeType, ...("width" in media ? { width: media.width, height: media.height } : {}) };
+        }
+        case "canvas_export_media": {
+            const node = context.canvasSnapshot?.nodes.find((node) => node.id === input.nodeId);
+            if (!node) throw new Error("NODE_NOT_FOUND");
+            if (node.type !== "image" && node.type !== "video") throw new Error("INVALID_ARGUMENTS");
+            const images = node.metadata?.images as { id?: string; status?: string; storageKey?: string }[] | undefined;
+            const primary = images?.find((image) => image.id === node.metadata?.primaryImageId && image.storageKey);
+            const storageKey = node.metadata?.storageKey ?? primary?.storageKey ?? images?.find((image) => image.status === "success" && image.storageKey)?.storageKey;
+            if (typeof storageKey !== "string" || !storageKey) throw new Error("INVALID_ARGUMENTS");
+            return { nodeId: node.id, kind: node.type, storageKey };
         }
         case "canvas_view_image": {
             if (Boolean(input.nodeId) === Boolean(input.storageKey)) throw new Error("INVALID_ARGUMENTS");

@@ -29,7 +29,7 @@ export async function executeCanvasTool(name: ToolName, input: unknown, projectI
 }
 
 export async function createCanvasTools(projectId: string, signal?: AbortSignal): Promise<ToolSet> {
-    const builtins = Object.fromEntries(toolNames.map((name) => [name, tool({
+    const builtins = Object.fromEntries(toolNames.filter((name) => name !== "canvas_export_media").map((name) => [name, tool({
         description: toolDescriptions[name],
         inputSchema: zodSchema(toolInputSchemas[name]),
         ...(name === "canvas_view_image" && {

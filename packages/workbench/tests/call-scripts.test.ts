@@ -63,6 +63,11 @@ async function checkCase(script: CallScript, sample: Case) {
     const deltas: string[] = [];
     const request = async (value: Request) => {
         const index = requests.length;
+        const key = value.headers?.["Idempotency-Key"];
+        if (key !== undefined) {
+            assert.match(key, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i);
+            value = { ...value, headers: { ...value.headers, "Idempotency-Key": "<uuid>" } };
+        }
         requests.push(value);
         assert.ok(index < sample.steps.length, "出现未声明的请求");
         const response = sample.steps[index].response;
@@ -564,6 +569,27 @@ const videoFixtures: VideoFixture[] = [
         pending: [{ status: "queued" }, { status: "running" }],
         failed: { status: "failed", error: { code: "InvalidParameter", message: "模拟服务错误" } },
         completed: { status: "succeeded", content: { video_url: videoUrl } },
+    },
+    {
+        id: "doubao-compatible-video",
+        create: {
+            name: "豆包兼容渠道发送 JSON 参数，解包任务编号",
+            steps: [{
+                method: "post", url: root + "/v1/video/generations",
+                headers: { "Idempotency-Key": "<uuid>" },
+                data: {
+                    model: "test-model", prompt: "测试提示词", seconds: 6, size: "1280x720", resolution: "720p",
+                    generate_audio: true, watermark: false, mode: "frames",
+                },
+                response: { code: 0, data: { task_id: "task-1" } },
+            }],
+            result: { id: "task-1" },
+        },
+        query: { method: "get", url: root + "/v1/video/generations/task-1", headers: bearer },
+        pending: [{ code: 0, data: { status: "running" } }],
+        failed: { code: "0", data: { status: "cancelled" } },
+        completed: { code: 0, data: { status: "completed", result_url: "results/test.mp4" } },
+        result: { url: root + "/v1/results/test.mp4" },
     },
     {
         id: "wan-video",

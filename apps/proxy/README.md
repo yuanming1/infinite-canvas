@@ -22,6 +22,8 @@ npx @basketikun/canvas-proxy@latest --port 23210 --host 127.0.0.1
 
 也支持 `PORT` / `HOST` 环境变量。
 
+使用 `--proxy` 指定上游 HTTP 或 HTTPS 代理。可用 `--proxy-domains` 传入逗号分隔的目标域名，域名及其子域名走上游代理，其他目标直接转发。只传 `--proxy` 时，所有目标走上游代理。也可设置 `PROXY` 和 `PROXY_DOMAINS`。
+
 ## 转发规则
 
 把完整目标地址接在代理地址后面：

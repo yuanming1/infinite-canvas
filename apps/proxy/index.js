@@ -80,14 +80,20 @@ function logForward(method, target, outcome, startedAt) {
     console.log(`${new Date().toLocaleTimeString()} ${method} ${target} -> ${outcome} ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
 }
 
-async function forward(req, res, target, scoped) {
+async function forward(req, res, target, scoped, upstreamProxy) {
     const controller = new AbortController();
     if (scoped) {
         req.once("aborted", () => controller.abort());
         res.once("close", () => { if (!res.writableEnded) controller.abort(); });
     }
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
-    const upstream = await fetch(target, { method: req.method, headers: requestHeaders(req, scoped), body, redirect: scoped ? "error" : "follow", signal: controller.signal });
+    const request = { method: req.method, headers: requestHeaders(req, scoped), body, redirect: scoped ? "error" : "follow", signal: controller.signal };
+    const hostname = new URL(target).hostname.toLowerCase();
+    const routeThroughProxy = upstreamProxy && (!upstreamProxy.domains.length ||
+        upstreamProxy.domains.some((domain) => hostname === domain || hostname.endsWith("." + domain)));
+    const upstream = routeThroughProxy
+        ? await upstreamProxy.fetch(target, { ...request, dispatcher: upstreamProxy.agent })
+        : await fetch(target, request);
     // Logged as soon as the status line arrives, so a long SSE stream still shows up immediately.
     res.writeHead(upstream.status, responseHeaders(upstream, scoped));
     if (!upstream.body) {
@@ -102,7 +108,7 @@ async function forward(req, res, target, scoped) {
     return upstream.status;
 }
 
-export function createProxyServer() {
+export function createProxyServer(upstreamProxy) {
     return createServer((req, res) => {
         const scoped = req.url?.startsWith("/_sync/");
         if (scoped) res.setHeader("x-canvas-sync-proxy", "1");
@@ -120,7 +126,7 @@ export function createProxyServer() {
         }
         const startedAt = Date.now();
         const method = req.method || "GET";
-        forward(req, res, target, scoped)
+        forward(req, res, target, scoped, upstreamProxy)
             .then((status) => logForward(method, target, status, startedAt))
             .catch((error) => {
                 const reason = error instanceof Error ? error.message : String(error);
@@ -136,14 +142,23 @@ export function createProxyServer() {
 
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
-    console.log(`${pkg.name} v${pkg.version}\n\nUsage: npx ${pkg.name}@latest [--port 23210] [--host 127.0.0.1]\n\nForwards http://<host>:<port>/<full-target-url> to <full-target-url> with permissive CORS headers.`);
+    console.log(`${pkg.name} v${pkg.version}\n\nUsage: npx ${pkg.name}@latest [--port 23210] [--host 127.0.0.1] [--proxy URL] [--proxy-domains domains]\n\nForwards http://<host>:<port>/<full-target-url> to <full-target-url> with permissive CORS headers.`);
     process.exit(0);
 }
 
 const port = Number(readArg(args, "port", process.env.PORT || 23210));
 const host = readArg(args, "host", process.env.HOST || "127.0.0.1");
+const proxyUrl = readArg(args, "proxy", process.env.PROXY || "");
+let upstreamProxy;
+if (proxyUrl) {
+    const url = new URL(proxyUrl);
+    if (!["http:", "https:"].includes(url.protocol)) throw new Error("上游代理必须使用 HTTP 或 HTTPS。");
+    const { ProxyAgent, fetch: proxyFetch } = await import("undici");
+    const domains = readArg(args, "proxy-domains", process.env.PROXY_DOMAINS || "").split(",").map((domain) => domain.trim().toLowerCase()).filter(Boolean);
+    upstreamProxy = { domains, fetch: proxyFetch, agent: new ProxyAgent(url) };
+}
 
-const server = createProxyServer();
+const server = createProxyServer(upstreamProxy);
 server.listen(port, host, () => {
     const address = `http://${host}:${server.address().port}`;
     console.log(`${pkg.name} v${pkg.version} listening on ${address}`);

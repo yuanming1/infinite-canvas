@@ -347,7 +347,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, commandContext: CommandContext) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, commandContext: CommandContext, branch = false) => {
             const commitCanvas = (ops: CanvasDocumentOp[], nodeIds?: string[]) => commitHostTransaction(commandContext.canvas!, ops, nodeIds ? { selection: { nodeIds, connectionId: null } } : undefined);
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             if (!sourceNode) throw new PluginError("PLUGIN_NOT_FOUND");
@@ -402,25 +402,30 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
             const sourceTextContent = sourceNode.type === CanvasNodeType.Text ? sourceNode.metadata?.content || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
-            const sourceResource = readNodeResource(sourceNode, "execute", commandContext.scope);
+            const sourceResource = branch ? null : readNodeResource(sourceNode, "execute", commandContext.scope);
             const generationContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, commandContext.scope);
             const webVideoSubmissionId = mode === "video" && !models.tasks ? crypto.randomUUID() : undefined;
-            const target = sourceNode.type === mode ? sourceNode : createCanvasNode(mode, {
+            const target = sourceNode.type === mode && !branch ? sourceNode : createCanvasNode(mode, {
                 x: sourceNode.position.x + sourceNode.width + 96 + getNodeSpec(mode).width / 2,
                 y: sourceNode.position.y + sourceNode.height / 2,
             });
             const rootId = target.id;
-            const effectivePrompt = generationContext.prompt;
+            const originalReferences = branch && sourceNode.metadata?.references?.length
+                ? resolveMetadataReferences(sourceNode.metadata.references)
+                : undefined;
+            const effectivePrompt = originalReferences && sourceNode.metadata?.prompt || generationContext.prompt;
             setRunningNodeId(nodeId);
             const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, generationContext.signal, ...(sourceResource ? [sourceResource.signal] : [])]));
-            const begin = (metadata: CanvasNodeMetadata) => {
-                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...metadata };
+            const begin = async (metadata: CanvasNodeMetadata) => {
+                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...(branch ? { regeneratedFrom: nodeId } : {}), ...metadata };
                 if (rootId === nodeId) {
-                    commitCanvas([{ type: "update_node", id: nodeId, metadata: changes }]);
+                    await commitCanvas([{ type: "update_node", id: nodeId, metadata: changes }]);
                 } else {
-                    commitCanvas([
+                    await commitCanvas([
                         { type: "add_node", node: { ...target, metadata: { ...target.metadata, ...changes } } },
-                        { type: "connect_nodes", connection: { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId } },
+                        ...(branch
+                            ? connectionsRef.current.filter((edge) => edge.toNodeId === nodeId).map((edge): CanvasDocumentOp => ({ type: "connect_nodes", connection: { id: nanoid(), fromNodeId: edge.fromNodeId, toNodeId: rootId } }))
+                            : [{ type: "connect_nodes" as const, connection: { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId } }]),
                     ]);
                     startGenerationRequest(rootId, nodeId, nodeId, controller);
                 }
@@ -433,12 +438,13 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     const count = getGenerationCount(generationConfig.count);
                     const sourceReference = sourceResource?.kind === "image" && (sourceResource.storageKey || sourceResource.url)
                         ? [{ id: sourceNode.id, name: `${sourceNode.title || sourceNode.id}.png`, type: sourceNode.metadata?.mimeType || "image/png", dataUrl: sourceResource.url, storageKey: sourceResource.storageKey }] : [];
-                    const referenceImages = [...new Map([...sourceReference, ...generationContext.referenceImages].map((image) => [image.id, image])).values()];
+                    const referenceImages = originalReferences?.images ??
+                        [...new Map([...generationContext.referenceImages, ...sourceReference].map((image) => [image.id, image])).values()];
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
                     const generationMetadata = buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages);
                     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
                     const imageIds = Array.from({ length: count }, () => nanoid());
-                    begin({
+                    await begin({
                         ...generationMetadata,
                         images: imageIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" })),
                         primaryImageId: undefined,
@@ -524,21 +530,24 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     const metadata = {
                         webVideoSubmissionId, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
                         seconds: generationConfig.videoSeconds, vquality: generationConfig.vquality, generateAudio: generationConfig.videoGenerateAudio,
-                        watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode, references: generationReferences(generationContext),
+                        watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode,
+                        references: originalReferences ? sourceNode.metadata?.references : generationReferences(generationContext),
                     };
-                    begin(metadata);
-                    await completeVideoNodeTask(rootId, webVideoSubmissionId, generationConfig, effectivePrompt, generationContext.referenceImages, controller.signal, () => { resultAccepted = true; }, metadata, generationContext.referenceVideos, generationContext.referenceAudios);
+                    await begin(metadata);
+                    await completeVideoNodeTask(rootId, webVideoSubmissionId, generationConfig, effectivePrompt,
+                        originalReferences?.images ?? generationContext.referenceImages, controller.signal, () => { resultAccepted = true; }, metadata,
+                        originalReferences?.videos ?? generationContext.referenceVideos, originalReferences?.audios ?? generationContext.referenceAudios);
                     return;
                 }
                 if (mode === "audio") {
-                    begin(buildAudioGenerationMetadata(generationConfig));
+                    await begin(buildAudioGenerationMetadata(generationConfig));
                     await completeAudioNodeTask(rootId, nodeId, generationConfig, effectivePrompt, controller.signal, () => { resultAccepted = true; });
                     return;
                 }
 
                 const textCount = getGenerationCount(String(sourceNode.metadata?.textCount || 1));
                 const textIds = Array.from({ length: textCount }, () => nanoid());
-                begin({
+                await begin({
                     model: generationConfig.model, reasoningEffort: generationConfig.reasoningEffort, textCount,
                     texts: textIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "" })), primaryTextId: textIds[0],
                 });
@@ -890,9 +899,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             return node;
         };
         const contributions: PluginCommand<any, any>[] = [
-            { command: nodeGenerate, title: "生成节点内容", enabled: ({ nodeId }, context) => getNode(nodeId, context).type !== CanvasNodeType.Group, run: async ({ nodeId, mode, prompt }, context) => {
+            { command: nodeGenerate, title: "生成节点内容", enabled: ({ nodeId }, context) => getNode(nodeId, context).type !== CanvasNodeType.Group, run: async ({ nodeId, mode, prompt, branch }, context) => {
                 getNode(nodeId, context);
-                await handlers.current.handleGenerateNode(nodeId, mode, prompt, context);
+                await handlers.current.handleGenerateNode(nodeId, mode, prompt, context, branch);
                 return context.canvas!.getSnapshot();
             } },
             { command: nodeRetry, title: "重试节点生成", enabled: ({ nodeId, slotId }, context) => {

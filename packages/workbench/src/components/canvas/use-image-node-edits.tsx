@@ -11,6 +11,8 @@ import { CanvasNodeType, type CanvasNodeData } from "@infinite-canvas/shared/can
 import { CanvasNodeAngleDialog } from "@workbench/components/canvas/canvas-node-angle-dialog";
 import { CanvasNodeCropDialog } from "@workbench/components/canvas/canvas-node-crop-dialog";
 import { CanvasNodeMaskEditDialog } from "@workbench/components/canvas/canvas-node-mask-edit-dialog";
+import { CanvasNodePaintDialog } from "@workbench/components/canvas/canvas-node-paint-dialog";
+import { canvasImportMedia } from "@infinite-canvas/plugin-sdk/builtin";
 import { CanvasNodeSplitDialog } from "@workbench/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog } from "@workbench/components/canvas/canvas-node-upscale-dialog";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
@@ -26,7 +28,7 @@ import { executeCommand } from "@workbench/lib/plugins/commands";
 import { CANVAS_IMAGE_PREVIEW_MAX_EDGE, createImageThumbnail } from "@workbench/lib/image-thumbnail";
 import { loadImagePreview, previewUrlFor, readImageBlob } from "@workbench/services/image-storage";
 
-type ImageTool = "crop" | "split" | "upscale" | "angle" | "mask";
+type ImageTool = "crop" | "split" | "upscale" | "angle" | "mask" | "paint";
 type ImageEdit = { tool: "crop"; crop: ImageCropRect } | { tool: "split"; params: ImageSplitParams } | { tool: "upscale"; params: ImageUpscaleParams };
 type ImageSize = { width: number; height: number };
 type EditorRecord = { id: string; nodeId: string; tool: ImageTool; scope: ScopeBinding; controller: AbortController; sourceUrl?: string; storageKey?: string; dataUrl?: string; image: ImageSize | null; loadingPreview: boolean; release: () => void; previewUrl?: string };
@@ -175,7 +177,7 @@ export function useImageNodeEdits(session: CanvasSession, setDialogNodeId: Dispa
             const size = { width: bitmap.width, height: bitmap.height };
             bitmap.close();
             record.scope.signal.throwIfAborted();
-            const preview = Math.max(size.width, size.height) <= CANVAS_IMAGE_PREVIEW_MAX_EDGE ? blob : await createImageThumbnail(blob);
+            const preview = record.tool === "paint" || Math.max(size.width, size.height) <= CANVAS_IMAGE_PREVIEW_MAX_EDGE ? blob : await createImageThumbnail(blob);
             record.scope.signal.throwIfAborted();
             if (!preview) throw new PluginError("PLUGIN_OPERATION_FAILED");
             if (records.current.get(record.tool) !== record) return;
@@ -192,6 +194,11 @@ export function useImageNodeEdits(session: CanvasSession, setDialogNodeId: Dispa
         }
     };
     return <>{editors.map((record) => {
+        if (record.tool === "paint") return <CanvasNodePaintDialog key={record.id} open dataUrl={record.previewUrl}
+            onLoad={() => { void loadPreview(record); }} onClose={() => close(record)} onConfirm={async (blob) => {
+                await executeCommand(canvasImportMedia, { sourceNodeId: record.nodeId, files: [new File([blob], "画笔标注.png", { type: blob.type })] }, { scope: record.scope, signal: record.scope.signal, session });
+                close(record);
+            }} />;
         const props: ImageNodeEditorProps = { nodeId: record.nodeId, scope: record.scope, dataUrl: record.dataUrl, image: record.image, loadingPreview: record.loadingPreview, open: true, onClose: () => close(record), onLoadPreview: () => { void loadPreview(record); } };
         return record.tool === "crop" ? <CanvasNodeCropDialog key={record.id} {...props} /> : record.tool === "split" ? <CanvasNodeSplitDialog key={record.id} {...props} /> : record.tool === "upscale" ? <CanvasNodeUpscaleDialog key={record.id} {...props} /> : record.tool === "angle" ? <CanvasNodeAngleDialog key={record.id} {...props} /> : <CanvasNodeMaskEditDialog key={record.id} {...props} />;
     })}</>;

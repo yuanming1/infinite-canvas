@@ -20,6 +20,11 @@ import { ActiveConnectionPath, ConnectionPath } from "@workbench/components/canv
 import { CanvasNodeContextMenu } from "@workbench/components/canvas/canvas-context-menu";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@workbench/components/canvas/canvas-node-hover-toolbar";
 import { CanvasSelectionToolbar } from "@workbench/components/canvas/canvas-selection-toolbar";
+import { CanvasImageMergeDialog } from "@workbench/components/canvas/canvas-image-merge-dialog";
+import { getMergeImageSources, type MergeImageSource } from "@workbench/lib/canvas/canvas-image-merge";
+import { getVideoMergeChain } from "@workbench/lib/canvas/canvas-video-chain";
+import { withCanvasSceneViewMetadata } from "@workbench/lib/canvas/canvas-scene-reference";
+import { CanvasVideoMergeDialog } from "@workbench/components/canvas/canvas-video-merge-dialog";
 import { InfiniteCanvas } from "@workbench/components/canvas/infinite-canvas";
 import { Minimap } from "@workbench/components/canvas/canvas-mini-map";
 import { CanvasNode } from "@workbench/components/canvas/canvas-node";
@@ -43,6 +48,7 @@ import type { CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply"
 import { useAgentBridge } from "@workbench/pages/canvas/hooks/use-agent-bridge";
 import { createNodePanelSelection, usePluginHost, type OpenNodePanel } from "@workbench/pages/canvas/hooks/use-plugin-host";
 import { useNodeGeneration } from "@workbench/pages/canvas/hooks/use-node-generation";
+import { useImageDescriptions } from "@workbench/pages/canvas/hooks/use-image-descriptions";
 import { useImageNodeEdits } from "@workbench/components/canvas/use-image-node-edits";
 import { useImageNodeActions } from "@workbench/pages/canvas/hooks/use-image-node-actions";
 import { useMediaPicker } from "@workbench/pages/canvas/hooks/use-media-picker";
@@ -106,7 +112,7 @@ export default function CanvasPage() {
         if (!hydrated || deletionStatus) return;
         const project = useCanvasStore.getState().openProject(projectId);
         if (!project) { navigate("/canvas", { replace: true }); return; }
-        const nodes = resetInterruptedGeneration(project.nodes, projectId, Boolean(models.tasks));
+        const nodes = resetInterruptedGeneration(project.nodes, projectId, Boolean(models.tasks)).map(withCanvasSceneViewMetadata);
         const restored = { ...project, nodes };
         if (nodes.some((node, i) => node !== project.nodes[i])) useCanvasStore.getState().updateProject(projectId, { nodes });
         const session = new CanvasSession({ project: restored, store: useCanvasStore.getState() });
@@ -131,6 +137,7 @@ export default function CanvasPage() {
 
 function InfiniteCanvasPage({ project, session }: { project: CanvasProject; session: CanvasSession }) {
     const commandOptions = useMemo(() => ({ session, scope: Object.freeze({ ...workspaceBinding, kind: "project" as const, projectId: session.projectId, signal: session.signal }), source: { kind: "ui" as const } }), [session]);
+    const [videoMergeIds, setVideoMergeIds] = useState<string[]>();
     const commitCanvas = useCallback((ops: CanvasDocumentOp[], nodeIds?: string[]) => {
         const pending = executeCommand(canvasApply, { ops, ...(nodeIds ? { selection: { nodeIds, connectionId: null } } : {}) }, commandOptions);
         void pending.catch((error) => { if (!session.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); });
@@ -400,12 +407,21 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
             }
             const { fromNodeId, toNodeId } = connection;
             const exists = connectionsRef.current.some((conn) => conn.fromNodeId === fromNodeId && conn.toNodeId === toNodeId);
-            if (!exists) {
-                void commitCanvas([{ type: "connect_nodes", connection: { id: nanoid(), fromNodeId, toNodeId } }]);
-            }
+            const edge = { id: nanoid(), fromNodeId, toNodeId };
+            const applied = exists ? Promise.resolve() : commitCanvas([{ type: "connect_nodes", connection: edge }]);
+            void applied.then(() => {
+                    if (session.signal.aborted) return;
+                    const { nodes, connections } = session.getSnapshot();
+                    try {
+                        const chain = getVideoMergeChain(nodes, connections, edge);
+                        if (chain.length > 1 && chain.every((node) => node.metadata?.storageKey || node.metadata?.content)) setVideoMergeIds(chain.map((node) => node.id));
+                    } catch {
+                        toast.warning("视频合并需要一条没有分叉或循环的连线", workbenchMessageOptions.warning);
+                    }
+            }).catch(() => undefined);
             setContextMenu(null);
         },
-        [commitCanvas],
+        [commitCanvas, session],
     );
 
     const cancelPendingConnectionCreate = useCallback(() => {
@@ -494,6 +510,18 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     const infoNode = nodeInfo ? nodeById.get(nodeInfo.nodeId) || null : null;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const selectedNodes = useMemo(() => nodes.filter((node) => selectedNodeIds.has(node.id)), [nodes, selectedNodeIds]);
+    const imageDescriptions = useImageDescriptions(session, (id, metadata) => commitCanvas([{ type: "update_node", id, metadata }]));
+    const descriptionNodes = selectedNodes.filter((node) => node.type === CanvasNodeType.Image);
+    const [mergeImages, setMergeImages] = useState<MergeImageSource[]>();
+    const mergeSources = useMemo(() => getMergeImageSources(nodes, selectedNodeIds), [nodes, selectedNodeIds]);
+    const saveMergedMedia = async (blob: Blob, name: string, mediaPosition?: Position) => {
+        const position = mediaPosition ?? getCanvasCenter?.();
+        if (!position) throw new Error("画布尚未就绪");
+        const before = session.getSnapshot().nodes;
+        const snapshot = await executeCommand(canvasImportMedia, { files: [new File([blob], name, { type: blob.type })], position }, commandOptions);
+        if (!session.signal.aborted) registerChangedCanvasAssets(before, snapshot.nodes);
+        return snapshot.nodes.filter((node) => !before.some((old) => old.id === node.id));
+    };
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const relatedHighlight = useMemo(() => {
         const nodeIds = new Set<string>();
@@ -1204,14 +1232,29 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                     onLeave={hideNodeToolbar}
                 />
 
-                {hasMultipleSelectedNodes && !selectionBox ? (
+                {(hasMultipleSelectedNodes || mergeSources.length >= 2 || descriptionNodes.length > 0) && !selectionBox ? (
                     <CanvasSelectionToolbar
                         nodes={selectedNodes}
                         viewport={viewport}
                         showToolbar={!isNodeDragging && !isNodeResizing}
+                        onMergeImages={mergeSources.length >= 2 ? () => setMergeImages(mergeSources) : undefined}
+                        onDescribeImages={descriptionNodes.length ? () => imageDescriptions.start(descriptionNodes) : undefined}
                     />
                 ) : null}
 
+                {mergeImages && <CanvasImageMergeDialog sources={mergeImages} onClose={() => setMergeImages(undefined)} onSave={async (blob) => {
+                    imageDescriptions.start(await saveMergedMedia(blob, "合并图片.jpg"));
+                }} />}
+                {imageDescriptions.dialog}
+                {videoMergeIds && <CanvasVideoMergeDialog key={videoMergeIds.join(":")} signal={session.signal} onClose={() => setVideoMergeIds(undefined)}
+                    readSources={() => {
+                        const { nodes, connections } = session.getSnapshot();
+                        const byId = new Map(nodes.map((node) => [node.id, node]));
+                        const sources = videoMergeIds.flatMap((id) => byId.get(id) ?? []);
+                        if (sources.length !== videoMergeIds.length || sources.some((node, index) => node.type !== CanvasNodeType.Video ||
+                            (index > 0 && !connections.some((edge) => edge.fromNodeId === videoMergeIds[index - 1] && edge.toNodeId === node.id)))) throw new Error("视频连线已变更，请重新连接");
+                        return sources;
+                    }} onSave={async (blob, position) => { await saveMergedMedia(blob, "合并视频.mp4", position); }} />}
                 {fullscreenNode && renderPluginPanel(fullscreenNode)}
                 <PluginPanels />
                 {view ? <CanvasToolbar session={session} view={view} /> : null}

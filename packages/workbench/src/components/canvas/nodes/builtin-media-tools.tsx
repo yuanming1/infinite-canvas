@@ -6,10 +6,12 @@ import { builtinPlugin } from "@workbench/lib/plugins/registry";
 import { hostActions, runNodeCommand } from "@workbench/lib/canvas/host-actions";
 import { hasNodeMedia } from "@workbench/lib/media-source";
 import { models } from "@workbench/services/api/models/runtime";
+import { regenerationTools } from "./regeneration-tools";
 
 export function registerBuiltinMediaTools() {
     const disposers = [CanvasNodeType.Video, CanvasNodeType.Audio].flatMap((kind) => {
         const tools: Array<[string, NodeToolContribution["resolve"]]> = [
+            ...(kind === CanvasNodeType.Video ? regenerationTools : []),
             ["info", (ctx) => ({ title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, run: () => hostActions.nodeOpenInfo({ nodeId: ctx.node.id }) })],
             ["delete", (ctx) => ({ title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, danger: true, run: runNodeCommand(ctx, canvasApply, { ops: [{ type: "delete_node", ids: [ctx.node.id] }] }) })],
         ];

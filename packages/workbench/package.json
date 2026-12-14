@@ -11,6 +11,8 @@
     "@ai-sdk/google": "^4.0.107",
     "@ai-sdk/openai": "^4.0.104",
     "@codemirror/lang-javascript": "^6.2.5",
+    "@ffmpeg/core": "0.12.10",
+    "@ffmpeg/ffmpeg": "0.12.15",
     "@infinite-canvas/model-runtime": "workspace:*",
     "@infinite-canvas/plugin-sdk": "workspace:*",
     "@infinite-canvas/shared": "workspace:*",
